@@ -2,7 +2,7 @@
 
 一套控制器带四台独立双轴云台，G1 到 G4。每台有一颗正点原子 PD57S1 闭环步进，和一颗飞特 SM45-BL-C002 总线舵机。控制器是微雪 ESP32-S3-RS485-CAN，SKU 32154，板载天线。
 
-步进走隔离 CAN，四台共用主机发送扩展 ID `0x1000`，从机地址分别是 1、2、3、4。舵机走隔离 RS485 Modbus-RTU。电脑经 USB CDC 用 JSON Lines 说话。桌面程序用 tkinter、ttkbootstrap 和 pyserial。
+步进走隔离 CAN，四台共用主机发送扩展 ID `0x1000`，从机地址分别是 1、2、3、4。舵机走隔离 RS485 Modbus-RTU。这块板的 RS485 方向是硬件自动切换，固件不操作 DE/RE，也不使用 GPIO21。电脑经 USB CDC 用 JSON Lines 说话。桌面程序用 tkinter、ttkbootstrap 和 pyserial。
 
 摇臂距离模式按已拍板的公式：
 
@@ -52,7 +52,7 @@ pio run -e esp32-s3-rs485-can -t upload
 pio device monitor
 ```
 
-上电后 CDC 会打出一行 `hello`。GPIO、应答 ID 和 5 ms 静默集中在 `firmware/include/board_config.h`。
+上电后 CDC 会打出一行 `hello`。UART/CAN 管脚、应答 ID 和 5 ms 静默集中在 `firmware/include/board_config.h`。RS485 方向不占 GPIO。
 
 ## 这次做到哪
 

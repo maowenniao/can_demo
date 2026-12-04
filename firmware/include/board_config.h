@@ -1,18 +1,16 @@
 #pragma once
 
 // 微雪 ESP32-S3-RS485-CAN，SKU 32154，板载陶瓷天线。
-// 下列 GPIO 来自公开转述的微雪例程头文件 WS_GPIO.h：
-//   RS485 TX=GPIO17，RX=GPIO18，DE=GPIO21
-//   CAN  TX=GPIO15，RX=GPIO16
-// 产品页同时写 RS485 方向由硬件流自动控制。两说并列，见 docs/conflicts.md。
-// 若实测原理图不同，只改本文件，不要在业务代码里写死。
+// RS485 的 UART 脚来自公开转述的微雪例程头文件 WS_GPIO.h：TX=GPIO17，RX=GPIO18。
+// CAN：TX=GPIO15，RX=GPIO16。
+// Chong 已确认：这块板的 RS485 方向是硬件自动切换。固件不配置、不驱动 DE/RE，
+// 也不使用 GPIO21 或任何方向控制脚。见 docs/conflicts.md。
 
 #define BOARD_NAME "ESP32-S3-RS485-CAN"
 #define BOARD_SKU 32154
 
 #define BOARD_RS485_TX 17
 #define BOARD_RS485_RX 18
-#define BOARD_RS485_DE 21
 #define BOARD_CAN_TX 15
 #define BOARD_CAN_RX 16
 

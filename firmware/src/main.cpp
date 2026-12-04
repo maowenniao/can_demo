@@ -25,12 +25,9 @@ static void emit_hex_event(const char* evt, const uint8_t* data, size_t length) 
 }
 
 static void rs485_write(const uint8_t* data, size_t length) {
-  digitalWrite(BOARD_RS485_DE, HIGH);
-  delayMicroseconds(200);
+  // 方向由板载硬件自动切换，这里只写 UART。
   Serial1.write(data, length);
   Serial1.flush();
-  delayMicroseconds(200);
-  digitalWrite(BOARD_RS485_DE, LOW);
 }
 
 static void can_write(const std::vector<uint8_t>& frame) {
@@ -104,8 +101,6 @@ static void poll_rs485() {
 
 void setup() {
   Serial.begin(115200);
-  pinMode(BOARD_RS485_DE, OUTPUT);
-  digitalWrite(BOARD_RS485_DE, LOW);
   Serial1.begin(115200, SERIAL_8N1, BOARD_RS485_RX, BOARD_RS485_TX);
 
   twai_general_config_t general = TWAI_GENERAL_CONFIG_DEFAULT(
