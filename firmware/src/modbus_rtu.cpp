@@ -31,16 +31,25 @@ static std::vector<uint8_t> with_crc(std::vector<uint8_t> pdu, CrcOrder order) {
   return pdu;
 }
 
-std::vector<uint8_t> read_holding(uint8_t station, uint16_t reg, uint16_t count, CrcOrder order) {
+static std::vector<uint8_t> read_regs(uint8_t station, uint8_t func, uint16_t reg, uint16_t count,
+                                      CrcOrder order) {
   std::vector<uint8_t> pdu = {
       station,
-      0x03,
+      func,
       static_cast<uint8_t>((reg >> 8) & 0xFF),
       static_cast<uint8_t>(reg & 0xFF),
       static_cast<uint8_t>((count >> 8) & 0xFF),
       static_cast<uint8_t>(count & 0xFF),
   };
   return with_crc(pdu, order);
+}
+
+std::vector<uint8_t> read_holding(uint8_t station, uint16_t reg, uint16_t count, CrcOrder order) {
+  return read_regs(station, 0x03, reg, count, order);
+}
+
+std::vector<uint8_t> read_input(uint8_t station, uint16_t reg, uint16_t count, CrcOrder order) {
+  return read_regs(station, 0x04, reg, count, order);
 }
 
 std::vector<uint8_t> write_single(uint8_t station, uint16_t reg, uint16_t value, CrcOrder order) {
@@ -52,6 +61,24 @@ std::vector<uint8_t> write_single(uint8_t station, uint16_t reg, uint16_t value,
       static_cast<uint8_t>((value >> 8) & 0xFF),
       static_cast<uint8_t>(value & 0xFF),
   };
+  return with_crc(pdu, order);
+}
+
+std::vector<uint8_t> write_multiple(uint8_t station, uint16_t reg, const uint8_t* data, size_t nbytes,
+                                   CrcOrder order) {
+  const uint16_t count = static_cast<uint16_t>(nbytes / 2);
+  std::vector<uint8_t> pdu = {
+      station,
+      0x10,
+      static_cast<uint8_t>((reg >> 8) & 0xFF),
+      static_cast<uint8_t>(reg & 0xFF),
+      static_cast<uint8_t>((count >> 8) & 0xFF),
+      static_cast<uint8_t>(count & 0xFF),
+      static_cast<uint8_t>(nbytes & 0xFF),
+  };
+  if (data != nullptr && nbytes > 0) {
+    pdu.insert(pdu.end(), data, data + nbytes);
+  }
   return with_crc(pdu, order);
 }
 

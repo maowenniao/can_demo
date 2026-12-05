@@ -9,23 +9,19 @@ namespace hostcmd {
 
 enum ActionType {
   kNone = 0,
-  kCan = 1,
-  kModbusWrite = 2,
-  kModbusRead = 3,
+  kModbus = 1,
 };
 
 struct Action {
   ActionType type = kNone;
   int gimbal = 0;
-  std::vector<uint8_t> bytes;
   uint8_t station = 0;
-  uint16_t reg = 0;
-  uint16_t value = 0;
+  std::vector<uint8_t> bytes;
 };
 
 struct GimbalSetup {
-  uint8_t stepper_addr = 1;
-  int servo_station = -1;
+  uint8_t stepper_station = 1;
+  int servo_station = 5;
   bool target_reg_set = false;
   uint16_t target_reg = 0;
   bool torque_reg_set = false;
@@ -39,7 +35,6 @@ struct GimbalSetup {
 
 struct Runtime {
   bool armed = false;
-  int crc_order = 0;
   GimbalSetup gimbal[4];
   Runtime();
 };

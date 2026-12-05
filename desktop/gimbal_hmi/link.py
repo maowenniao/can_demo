@@ -11,7 +11,7 @@ import serial
 from serial.tools import list_ports
 
 from gimbal_hmi.geometry import theta_deg_from_gap, theta_to_counts
-from gimbal_hmi.pd_frame import ABS_POS, position_mode, slice_can
+from gimbal_hmi.modbus import stepper_absolute
 
 
 def list_serial_ports() -> list[str]:
@@ -78,6 +78,7 @@ class SimLink:
         self.armed = False
         self.queue: queue.Queue[str] = queue.Queue()
         self.calibration: list[dict] = [{} for _ in range(4)]
+        self.servo_station = (5, 6, 7, 8)
 
     @property
     def connected(self) -> bool:
@@ -121,8 +122,7 @@ class SimLink:
             self._emit({"evt": "err", "code": "not_armed", "msg": "运动被拒绝：先武装", "sim": True})
             return
         if op in {"abs", "rel"}:
-            frame = position_mode(
-                ABS_POS if op == "abs" else 0xF3,
+            frame = stepper_absolute(
                 gimbal,
                 int(payload["dir"]),
                 int(payload["acc"]),
@@ -136,9 +136,9 @@ class SimLink:
                     "ok": True,
                     "sim": True,
                     "gimbal": gimbal,
-                    "frame": frame.hex().upper(),
-                    "slices": [part.hex().upper() for part in slice_can(frame)],
-                    "note": "仿真组帧，未上 CAN",
+                    "station": gimbal,
+                    "adu": frame.hex().upper(),
+                    "note": "仿真组帧，未上 RS485",
                 }
             )
             return
@@ -157,7 +157,7 @@ class SimLink:
             self._emit({"evt": "ack", "cmd": "servo", "ok": True, "sim": True, "op": op})
             return
         cal = self.calibration[gimbal - 1] if 1 <= gimbal <= 4 else {}
-        ready = all(cal.get(key) not in (None, "") for key in ("servo_station", "target_reg", "zero_counts", "counts_per_rev"))
+        ready = all(cal.get(key) not in (None, "") for key in ("target_reg", "zero_counts", "counts_per_rev"))
         if not ready or not self.armed:
             self._emit(
                 {
@@ -166,6 +166,7 @@ class SimLink:
                     "ok": False,
                     "sim": True,
                     "gimbal": gimbal,
+                    "station": self.servo_station[gimbal - 1],
                     "theta_deg": round(theta, 6),
                     "counts": None,
                     "code": "uncalibrated" if not ready else "not_armed",

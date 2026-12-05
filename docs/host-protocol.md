@@ -1,6 +1,8 @@
 # 主机 JSON Lines
 
-USB CDC 上每行一个 JSON 对象，UTF-8，换行结尾。波特率对原生 CDC 通常不起作用，界面仍保留设置。
+电脑只通过 USB-C CDC 和固件说话。每行一个 JSON 对象，UTF-8，换行结尾。桌面程序不打开 RS485。
+
+固件把请求排进一条半双工队列。步进和舵机交替也可以，但同一时刻只有一笔，上一笔结束后至少再等 2 ms。
 
 ## 主机到控制器
 
@@ -9,32 +11,35 @@ USB CDC 上每行一个 JSON 对象，UTF-8，换行结尾。波特率对原生 
 {"cmd":"arm"}
 {"cmd":"disarm"}
 {"cmd":"estop"}
-{"cmd":"config","target":"gimbal","gimbal":1,"servo_station":null,"target_reg":null,"torque_reg":null,"zero_counts":null,"counts_per_rev":null,"crc_high_first":false}
-{"cmd":"stepper","gimbal":1,"op":"abs","dir":0,"acc":0,"speed_rpm":10,"pulses":100}
+{"cmd":"config","target":"gimbal","gimbal":1,"servo_station":5,"target_reg":null,"torque_reg":null,"zero_counts":null,"counts_per_rev":null}
+{"cmd":"stepper","gimbal":2,"op":"abs","dir":0,"acc":100,"speed_rpm":2000,"pulses":512000}
 {"cmd":"stepper","gimbal":1,"op":"stop"}
+{"cmd":"stepper","gimbal":1,"op":"enable","en":0}
 {"cmd":"stepper","gimbal":1,"op":"read_pos"}
 {"cmd":"stepper","gimbal":1,"op":"set_addr","new_addr":1}
+{"cmd":"stepper","gimbal":1,"op":"save"}
 {"cmd":"servo","gimbal":1,"op":"distance","l_mm":100,"d_mm":50}
-{"cmd":"servo","gimbal":1,"op":"angle","theta_deg":30}
-{"cmd":"servo","gimbal":1,"op":"read","reg":256,"count":1}
+{"cmd":"servo","gimbal":1,"op":"read","reg":128,"count":1}
 ```
 
-`gimbal` 为 1–4。步进从机地址上电时是 1–4。`dir` 0 为顺时针，其余值为逆时针，与例程注释一致。`set_addr` 的新地址范围 1–255，0 只作为广播地址，不能设成从机地址。
+`gimbal` 为 1–4。未改址时步进站号是 1–4，舵机站号是 5–8。`dir` 为 0 正转、1 反转，加速度 0–200，速度 0–6000 RPM。这些范围来自手册第 5.4 节，不是毫米标定。
 
-运动类步进指令和舵机写位置在 `arm` 之前会被拒绝。`stop`、读取、急停，以及扭矩寄存器写 0，不要求武装。
+`set_addr` 和运动、使能、力矩都不能使用站号 0。
 
-距离模式由固件再算一遍 `θ = arcsin(1 − d/l)`。站号、目标寄存器、零点计数或每圈计数有任一未配置时，应答里带角度，`counts` 为 null，不写 Modbus。
+运动类指令，包括步进绝对/相对位置、回零，以及舵机写位置，在 `arm` 之前会被拒绝。`stop`、`read_pos`、急停，以及扭矩寄存器写 0，不要求武装。
+
+距离模式由固件再算一遍 `θ = arcsin(1 − d/l)`。目标寄存器、零点计数或每圈计数缺任何一项时，应答里带角度，`counts` 为 null，不写 Modbus。
 
 ## 控制器到主机
 
 ```json
-{"evt":"hello","fw":"0.1.0","sku":32154,"armed":false}
-{"evt":"ack","cmd":"stepper","ok":true,"gimbal":1,"frame":"C501...5C"}
-{"evt":"ack","cmd":"servo","ok":false,"theta_deg":30,"counts":null,"code":"uncalibrated"}
-{"evt":"can_frame","ok":true,"addr":1,"func":42,"hex":"..."}
-{"evt":"can_other","id":123,"dlc":8}
+{"evt":"hello","fw":"0.2.0","bus":"rs485","baud":115200,"stepper_stations":[1,2,3,4],"servo_stations":[5,6,7,8]}
+{"evt":"ack","cmd":"stepper","ok":true,"gimbal":1,"station":1,"op":"abs","adu":"011000F2..."}
+{"evt":"ack","cmd":"servo","ok":false,"station":5,"theta_deg":30,"counts":null,"code":"uncalibrated"}
 {"evt":"modbus_rx","hex":"..."}
-{"evt":"err","code":"not_armed","msg":"..."}
+{"evt":"err","code":"modbus_timeout","msg":"这一笔没有等到应答"}
 ```
 
-CAN 长帧在扩展 ID `0x1000` 上连发，每片最多 8 字节，没有分片头。接收端只拼接应答 ID `0x6C` 上的字节，总线静默约 5 ms 后定界，再校验 C5…5C。
+`adu` 是已经带 CRC 的 Modbus 帧。步进绝对位置是功能码 0x10、寄存器 0x00F2。立即停止是功能码 0x06、寄存器 0x00FC、数据 0x0001。使能是寄存器 0x00FA，数据 0 为使能。读位置是功能码 0x04、寄存器 0x002A、数量 2。舵机读是功能码 0x03。
+
+应答超时 100 ms 写在 `board_config.h`，那是主站放弃等待的上限，手册没有这个数。

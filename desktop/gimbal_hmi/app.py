@@ -38,7 +38,11 @@ def _blank_number(text: str):
 
 class GimbalCard(ttk.Labelframe):
     def __init__(self, master, index: int, cal: GimbalCal, app: "GimbalApp") -> None:
-        super().__init__(master, text=f"  {NAMES[index]}    步进从机地址 {index + 1}  ", padding=10)
+        super().__init__(
+            master,
+            text=f"  {NAMES[index]}    步进站号 {index + 1}    舵机站号 {index + 5}  ",
+            padding=10,
+        )
         self.index = index
         self.cal = cal
         self.app = app
@@ -74,8 +78,8 @@ class GimbalCard(ttk.Labelframe):
         row = ttk.Frame(step)
         row.pack(fill=X, pady=2)
         ttk.Label(row, text="方向").pack(side=LEFT)
-        ttk.Combobox(row, textvariable=self.dir_var, values=("0 顺时针", "1 逆时针"), width=10, state="readonly").pack(side=LEFT, padx=4)
-        self.dir_var.set("0 顺时针")
+        ttk.Combobox(row, textvariable=self.dir_var, values=("0 正转", "1 反转"), width=10, state="readonly").pack(side=LEFT, padx=4)
+        self.dir_var.set("0 正转")
         self._inline(step, "加速度", self.acc_var)
         self._inline(step, "速度 RPM", self.speed_var)
         self._inline(step, "脉冲", self.pulses_var)
@@ -230,7 +234,7 @@ class CalibrationDialog(ttk.Toplevel):
         for label, key in (
             ("步进每圈脉冲", "pulses_per_rev"),
             ("导程 mm/圈", "lead_mm"),
-            ("舵机站号 0–253", "servo_station"),
+            ("舵机站号，空则用 5–8", "servo_station"),
             ("θ=0 时的计数", "zero_counts"),
             ("舵机每圈计数", "counts_per_rev"),
             ("目标位置寄存器", "target_reg"),
@@ -291,7 +295,7 @@ class GimbalApp(ttk.Window):
         ttk.Label(banner, text="四台双轴云台", font=(self.font[0], 18, "bold")).pack(anchor="w")
         ttk.Label(
             banner,
-            text="G1–G4 各一台 PD57S1 与一台 SM45-BL-C002。距离模式：θ = arcsin(1 − d/l)，d = l·(1 − sin θ)，顺时针 0–90°。",
+            text="唯一现场总线是隔离 RS485。步进站号 1–4，舵机站号 5–8。距离模式：θ = arcsin(1 − d/l)，d = l·(1 − sin θ)，顺时针 0–90°。",
             wraplength=1180,
         ).pack(anchor="w")
 
@@ -313,7 +317,10 @@ class GimbalApp(ttk.Window):
         log_frame.pack(side="bottom", fill=X, padx=12, pady=(0, 10))
         self.log = ScrolledText(log_frame, height=6, auto_hide=True)
         self.log.pack(fill=X)
-        self._write_log("界面已启动。步进共用扩展 ID 0x1000，从机地址 G1=1 … G4=4。应答 ID 保持 0x6C，改址请逐台单独上电。")
+        self._write_log(
+            "界面已启动。步进 G1–G4 站号 1–4，舵机站号 5–8，共用 115200 8N1。"
+            "新的 PD57S1 出厂是私有协议、地址 01H，要单机先切到 Modbus 再改址，然后才能并网。"
+        )
 
         grid = ttk.Frame(self, padding=(12, 0))
         grid.pack(fill=BOTH, expand=True)
@@ -413,7 +420,7 @@ class GimbalApp(ttk.Window):
         self.armed.set(False)
         self.send({"cmd": "estop"})
         for card in self.cards:
-            card.status.set("急停。步进会收到立即停止；舵机只有配了扭矩寄存器才会写 0。")
+            card.status.set("急停。四台步进站号会收到 0xFC；舵机只有配了扭矩寄存器才会写 0。")
 
     def destroy(self) -> None:
         for card in getattr(self, "cards", []):

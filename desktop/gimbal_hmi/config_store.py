@@ -37,9 +37,6 @@ class GimbalCal:
 class AppConfig:
     crc_high_first: bool = False
     use_sm2924_reference: bool = False
-    can_tx_id: str = "0x1000"
-    can_reply_id: str = "0x6C"
-    silence_ms: str = "5"
     servo_baud: str = "115200"
     cdc_baud: str = "115200"
     gimbals: list[GimbalCal] = field(default_factory=lambda: [GimbalCal() for _ in range(4)])
@@ -63,9 +60,6 @@ def load_config() -> AppConfig:
     return AppConfig(
         crc_high_first=bool(raw.get("crc_high_first", False)),
         use_sm2924_reference=bool(raw.get("use_sm2924_reference", False)),
-        can_tx_id=str(raw.get("can_tx_id", "0x1000")),
-        can_reply_id=str(raw.get("can_reply_id", "0x6C")),
-        silence_ms=str(raw.get("silence_ms", "5")),
         servo_baud=str(raw.get("servo_baud", "115200")),
         cdc_baud=str(raw.get("cdc_baud", "115200")),
         gimbals=gimbals[:4],
