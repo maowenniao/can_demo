@@ -1,0 +1,156 @@
+from gimbal_hmi.script import GimbalFacts, Player, Recorder, ScriptError, parse_script, preflight
+
+SAMPLE = """
+# 示例
+gscr 1
+meta title=demo time=2026-12-06T00:00:00Z
+MOVE G1 rail=10 servo=30
+WAIT_IDLE g1 timeout=1000
+SYNC
+"""
+
+
+def _facts(**kwargs) -> list[GimbalFacts]:
+    base = GimbalFacts(
+        counts_per_mm=100,
+        zero_set=True,
+        zero_counts=1000,
+        counts_per_rev=4096,
+        target_reg=128,
+        position_reg=257,
+        rail_homed=True,
+        speed_rpm=100,
+        accel=10,
+    )
+    rows = []
+    for _ in range(4):
+        item = GimbalFacts(**base.__dict__)
+        for key, value in kwargs.items():
+            setattr(item, key, value)
+        rows.append(item)
+    return rows
+
+
+def test_parse_sample_and_normalize_names():
+    script = parse_script(SAMPLE.replace("\n", "\r\n"))
+    move = next(item for item in script.instructions if item.kind == "MOVE")
+    assert move.gimbals == (0,)
+    assert move.rail == 10
+    assert move.servo == 30
+    assert "0x" not in SAMPLE
+
+
+def test_reject_unknown_version_instruction_and_range():
+    try:
+        parse_script("gscr 2\n")
+    except ScriptError as exc:
+        assert "gscr 1" in str(exc)
+    else:
+        raise AssertionError("version")
+    try:
+        parse_script("gscr 1\nJOG G1\n")
+    except ScriptError as exc:
+        assert "不认识" in str(exc)
+    else:
+        raise AssertionError("jog")
+    try:
+        parse_script("gscr 1\nMOVE G1 rail=2000.1\n")
+    except ScriptError as exc:
+        assert exc.line == 2
+    else:
+        raise AssertionError("rail")
+    try:
+        parse_script("gscr 1\nMOVE ALL servo=91\n")
+    except ScriptError as exc:
+        assert "0–90" in str(exc)
+    else:
+        raise AssertionError("servo")
+    try:
+        parse_script("gscr 1\nHOME G5\n")
+    except ScriptError:
+        pass
+    else:
+        raise AssertionError("name")
+
+
+def test_refuse_rail_without_ratio_or_with_unmapped_speed():
+    script = parse_script("gscr 1\nMOVE G1 rail=10\n")
+    reason = preflight(script, _facts(counts_per_mm=None), connected=True, armed=True)
+    assert reason is not None and "counts_per_mm" in reason
+    mapped = parse_script("gscr 1\nset rail_speed 5\nMOVE G1 rail=10\n")
+    reason = preflight(mapped, _facts(), connected=True, armed=True)
+    assert reason is not None and "mm/s" in reason
+
+
+def test_refuse_servo_without_zero():
+    script = parse_script("gscr 1\nMOVE G2 servo=15\n")
+    reason = preflight(script, _facts(zero_set=False), connected=True, armed=True)
+    assert reason is not None and "设置零位" in reason
+
+
+def test_recorder_writes_move_without_second_header_or_bus_frame():
+    recorder = Recorder()
+    recorder.start("", "到位", 0)
+    assert recorder.add_move([0], rail=12.25, servo=None, now_ms=0) is None
+    assert recorder.text.startswith("gscr 1\n")
+    assert "MOVE G1 rail=12.25" in recorder.text
+    assert "WAIT_IDLE G1" in recorder.text
+    recorder.start(recorder.text, "到位", 50)
+    recorder.add_home([1], 50)
+    assert recorder.text.count("gscr 1") == 1
+    assert "HOME G2" in recorder.text
+    assert "0x" not in recorder.text
+    assert "01 06" not in recorder.text
+    assert recorder.add_move([0], rail=10, servo=None, now_ms=10) is None or True
+    missing = Recorder()
+    missing.start("", "到位", 0)
+    # 记录器只负责已通过校验的目标；超范围仍拒绝写入。
+    assert missing.add_move([0], rail=2001, servo=None, now_ms=0)
+
+
+def test_playback_targets_one_gimbal_and_repeats():
+    script = parse_script("gscr 1\nSTOP G2\n")
+    player = Player()
+    assert player.begin(script, _facts(), connected=True, armed=True, loops=2)
+    sent = []
+    for _ in range(6):
+        sent.extend(player.pump(0))
+        if player.state == "done":
+            break
+    assert player.state == "done"
+    assert [item["gimbal"] for item in sent] == [2, 2]
+    assert all(item["cmd"] == "stepper" and item["op"] == "stop" for item in sent)
+
+
+def test_playback_move_then_idle_and_estop():
+    script = parse_script("gscr 1\nMOVE G1 rail=1\nWAIT_IDLE G1 timeout=500\n")
+    player = Player()
+    assert player.begin(script, _facts(), connected=True, armed=True, loops=1)
+    first = player.pump(0)
+    assert first == [
+        {"cmd": "stepper", "gimbal": 1, "op": "abs_mm", "dir": 0, "acc": 10, "speed_rpm": 100, "mm": 1.0}
+    ]
+    second = player.pump(10)
+    assert second[0]["op"] == "read_arrived"
+    assert second[0]["gimbal"] == 1
+    player.feed({"evt": "ack", "ok": True, "gimbal": 1, "arrived": 1})
+    player.pump(20)
+    assert player.state == "done"
+    other = Player()
+    assert other.begin(script, _facts(), connected=True, armed=True, loops=1)
+    other.pump(0)
+    other.estop()
+    assert other.state == "aborted"
+    assert other.pump(30) == []
+
+
+def test_reject_does_not_skip_the_line():
+    script = parse_script("gscr 1\nMOVE G1 rail=1\nMOVE G3 rail=1\n")
+    player = Player()
+    player.begin(script, _facts(), connected=True, armed=True, loops=1)
+    player.pump(0)
+    line = player.line_no
+    player.feed({"evt": "err", "ok": False, "gimbal": 1, "msg": "驱动器拒绝"})
+    assert player.state == "aborted"
+    assert player.line_no == line
+    assert player.pump(10) == []

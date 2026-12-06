@@ -23,7 +23,7 @@ pip install -r requirements.txt
 python -m gimbal_hmi
 ```
 
-没有控制器时点「仿真」，或者什么都不连，直接在卡片里算角度。未连接时下发只留在日志里。
+没有控制器时点「仿真」，或者什么都不连，直接在卡片里算角度。未连接时下发只留在日志里。同一窗口里有「脚本」页，用来打开、保存和回放 `.gscr`。固件不解释脚本。格式见 `docs/script.md`。
 
 ```bash
 cd desktop

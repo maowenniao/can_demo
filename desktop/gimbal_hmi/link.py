@@ -80,6 +80,7 @@ class SimLink:
         self.calibration: list[dict] = [{} for _ in range(4)]
         self.servo_station = (11, 12, 13, 14)
         self.zero_set = [False, False, False, False]
+        self.servo_counts = [None, None, None, None]
 
     @property
     def connected(self) -> bool:
@@ -144,7 +145,31 @@ class SimLink:
             self._emit({"evt": "err", "code": "unlimited_home", "sim": True, "msg": "只用有限位回零"})
             return
         if op == "abs_mm":
-            self._emit({"evt": "err", "code": "no_mm", "sim": True, "msg": "仿真未提供毫米传动比"})
+            cal = self.calibration[gimbal - 1] if 1 <= gimbal <= 4 else {}
+            per_mm = cal.get("counts_per_mm")
+            if not per_mm:
+                self._emit({"evt": "err", "code": "no_mm", "sim": True, "gimbal": gimbal, "msg": "仿真未提供毫米传动比"})
+                return
+            if not self.armed:
+                self._emit({"evt": "err", "code": "not_armed", "sim": True, "gimbal": gimbal, "msg": "请先解锁"})
+                return
+            self._emit({"evt": "ack", "cmd": "stepper", "op": "abs_mm", "ok": True, "sim": True, "gimbal": gimbal})
+            return
+        if op == "read_arrived":
+            self._emit({"evt": "ack", "cmd": "stepper", "op": "read_arrived", "ok": True, "sim": True, "gimbal": gimbal, "arrived": 1})
+            return
+        if op == "read_home_status":
+            self._emit(
+                {
+                    "evt": "ack",
+                    "cmd": "stepper",
+                    "op": "read_home_status",
+                    "ok": True,
+                    "sim": True,
+                    "gimbal": gimbal,
+                    "home_status": 2,
+                }
+            )
             return
         motion = op in {"abs", "rel", "abs_rev", "home", "home_limit"} or (op == "enable" and payload.get("en") == 0)
         if motion and not self.armed:
@@ -194,6 +219,20 @@ class SimLink:
                 }
             )
             return
+        if op == "read":
+            position = self.servo_counts[gimbal - 1] if 1 <= gimbal <= 4 else None
+            self._emit(
+                {
+                    "evt": "ack",
+                    "cmd": "servo",
+                    "op": "read",
+                    "ok": True,
+                    "sim": True,
+                    "gimbal": gimbal,
+                    "position": position,
+                }
+            )
+            return
         if op == "distance":
             theta = theta_deg_from_gap(float(payload["l_mm"]), float(payload["d_mm"]))
         elif op == "angle":
@@ -222,6 +261,8 @@ class SimLink:
             )
             return
         counts = theta_to_counts(theta, float(cal["zero_counts"]), float(cal["counts_per_rev"]))
+        if 1 <= gimbal <= 4:
+            self.servo_counts[gimbal - 1] = counts
         self._emit(
             {
                 "evt": "ack",

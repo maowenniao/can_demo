@@ -5,8 +5,10 @@ from __future__ import annotations
 import json
 import math
 import threading
+import time
 import tkinter as tk
-from tkinter import messagebox
+from pathlib import Path
+from tkinter import filedialog, messagebox
 
 import ttkbootstrap as ttk
 from ttkbootstrap.constants import BOTH, END, LEFT, RIGHT, X
@@ -15,6 +17,7 @@ from ttkbootstrap.widgets.scrolled import ScrolledText
 from gimbal_hmi.config_store import SM2924_REFERENCE, AppConfig, GimbalCal, load_config, save_config
 from gimbal_hmi.geometry import gap_mm_from_theta, theta_deg_from_gap
 from gimbal_hmi.link import SerialLink, SimLink, list_serial_ports
+from gimbal_hmi.script import GimbalFacts, Player, Recorder, ScriptError, format_number, parse_script
 
 NAMES = ("G1", "G2", "G3", "G4")
 STEPPER_BG = "#1d4e89"
@@ -93,6 +96,11 @@ class GimbalCard(ttk.Labelframe):
         self.theta_var = tk.StringVar(value=cal.theta_deg)
         self.status = tk.StringVar(value="角度可在本地计算。下发前要有站号、寄存器和零点。")
         self.geometry_ok = False
+        self.motion_buttons: list[ttk.Button] = []
+        self.motion_entries: list[ttk.Entry] = []
+        self.rail_homed = False
+        self.last_rail_mm: float | None = None
+        self.last_servo_deg: float | None = None
 
         self.status_label = ttk.Label(self, textvariable=self.status, justify="left", wraplength=640)
         self.status_label.pack(side="bottom", fill=X, pady=(8, 0))
@@ -100,7 +108,9 @@ class GimbalCard(ttk.Labelframe):
         combo = ttk.Frame(self)
         combo.pack(side="bottom", fill=X, pady=(8, 0))
         ttk.Label(combo, text="本台组合").pack(side=LEFT)
-        ttk.Button(combo, text="校准", command=self.calibrate_this, bootstyle="warning").pack(side=LEFT, padx=6)
+        calibrate = ttk.Button(combo, text="校准", command=self.calibrate_this, bootstyle="warning")
+        calibrate.pack(side=LEFT, padx=6)
+        self.motion_buttons.append(calibrate)
         ttk.Label(combo, text="只动这一台：先步进，再同台舵机").pack(side=LEFT, padx=(0, 8))
         ttk.Button(combo, text="标定", command=self.open_calibration, bootstyle="link").pack(side=RIGHT)
 
@@ -172,6 +182,7 @@ class GimbalCard(ttk.Labelframe):
         button = ttk.Button(parent, text=text, command=command, bootstyle="secondary-outline")
         button.grid(row=row, column=column, sticky="ew", padx=2, pady=2)
         parent.columnconfigure(column, weight=1)
+        self.motion_buttons.append(button)
 
     def _fit_hint(self, _event=None) -> None:
         width = max(180, self.hint_label.master.winfo_width() - 20)
@@ -186,13 +197,22 @@ class GimbalCard(ttk.Labelframe):
         box.grid(row=0, column=column, padx=(0, 6), sticky="ew")
         parent.columnconfigure(column, weight=1)
         tk.Label(box, text=label, bg=bg, fg=fg).pack(anchor="w")
-        ttk.Entry(box, textvariable=variable, width=8).pack(fill=X)
+        entry = ttk.Entry(box, textvariable=variable, width=8)
+        entry.pack(fill=X)
+        self.motion_entries.append(entry)
 
     def _inline(self, parent, label: str, variable: tk.StringVar, bg: str, fg: str) -> None:
         row = tk.Frame(parent, bg=bg)
         row.pack(fill=X, pady=1)
         tk.Label(row, text=label, width=10, anchor="w", bg=bg, fg=fg).pack(side=LEFT)
-        ttk.Entry(row, textvariable=variable, width=12).pack(side=LEFT, fill=X, expand=True)
+        entry = ttk.Entry(row, textvariable=variable, width=12)
+        entry.pack(side=LEFT, fill=X, expand=True)
+        self.motion_entries.append(entry)
+
+    def set_locked(self, locked: bool) -> None:
+        state = "disabled" if locked else "normal"
+        for widget in self.motion_buttons + self.motion_entries:
+            widget.configure(state=state)
 
     def remember_geometry(self) -> None:
         self.cal.arm_length_mm = self.l_var.get().strip()
@@ -257,6 +277,8 @@ class GimbalCard(ttk.Labelframe):
         if not self.geometry_ok:
             return
         self.app.send_gimbal_config(self.index)
+        if self.app.link is not None and self.app.armed.get():
+            self.app.record_servo(self.index, float(self.theta_var.get()))
         self.app.send(
             {
                 "cmd": "servo",
@@ -279,6 +301,8 @@ class GimbalCard(ttk.Labelframe):
         if acc < 1 or acc > 200:
             self.status.set("正常运行加减速度须为 1–200。0 是直接启动，不下发。")
             return
+        if self.app.link is not None and self.app.armed.get():
+            self.app.record_pulses(self.index, pulses)
         self.app.send(
             {
                 "cmd": "stepper",
@@ -292,6 +316,8 @@ class GimbalCard(ttk.Labelframe):
         )
 
     def send_stop(self) -> None:
+        if self.app.link is not None:
+            self.app.record_stop(self.index)
         self.app.send({"cmd": "stepper", "gimbal": self.index + 1, "op": "stop"})
 
     def read_arrived(self) -> None:
@@ -307,6 +333,11 @@ class GimbalCard(ttk.Labelframe):
         except ValueError:
             self.status.set("有限位回零需要方向和速度。速度没有默认值。")
             return
+        if kind == 2 and self.app.link is not None and self.app.armed.get():
+            self.rail_homed = True
+            self.app.record_home(self.index)
+        elif kind != 2 and self.app.recorder.recording:
+            self.app.script_status.set("右限位回零不写入脚本。HOME 只对应左有限位。")
         self.app.send(
             {
                 "cmd": "stepper",
@@ -338,6 +369,9 @@ class GimbalCard(ttk.Labelframe):
             self.status.set("回零速度须为 1–6000 RPM。")
             return
         self.app.send_gimbal_config(self.index)
+        self.rail_homed = True
+        if self.app.recorder.recording:
+            self.app.script_status.set("校准不会写入脚本。")
         self.status.set(f"{NAMES[self.index]} 正在校准。只动这一台的步进和舵机。")
         self.app.send(
             {
@@ -374,6 +408,8 @@ class GimbalCard(ttk.Labelframe):
         if not second:
             return
         self.app.send_gimbal_config(self.index)
+        if self.app.recorder.recording:
+            self.app.script_status.set("设置零位不会写入脚本。")
         self.app.send({"cmd": "servo", "gimbal": self.index + 1, "op": "set_center"})
         self.cal.zero_set = True
         self.status.set(f"{NAMES[self.index]} 已请求把当前位置设为中位。")
@@ -495,7 +531,15 @@ class GimbalApp(ttk.Window):
         self.armed = tk.BooleanVar(value=False)
         self.port_var = tk.StringVar()
         self.conn_var = tk.StringVar(value="未连接。没有硬件也可以计算摇臂角度。")
+        self.recorder = Recorder()
+        self.player = Player()
+        self.script_status = tk.StringVar(value="脚本未运行。文件里的 mm/s 不会换算成 RPM。")
+        self.mode_var = tk.StringVar(value="到位")
+        self.loop_var = tk.StringVar(value="1")
+        self.until_var = tk.BooleanVar(value=False)
+        self.capture_var = tk.StringVar(value="G1")
         self._build()
+        self.after(80, self._script_tick)
 
     def _build(self) -> None:
         banner = ttk.Frame(self, padding=(12, 8))
@@ -531,8 +575,13 @@ class GimbalApp(ttk.Window):
             "新的 PD57S1 出厂是私有协议、地址 01H，要单机先切到 Modbus 再改址，然后才能并网。"
         )
 
-        host = ttk.Frame(self)
-        host.pack(fill=BOTH, expand=True, padx=12, pady=(0, 4))
+        self.pages = ttk.Notebook(self)
+        self.pages.pack(fill=BOTH, expand=True, padx=12, pady=(0, 4))
+        host = ttk.Frame(self.pages)
+        script_page = ttk.Frame(self.pages, padding=8)
+        self.pages.add(host, text="平台")
+        self.pages.add(script_page, text="脚本")
+        self._build_script(script_page)
         style_bg = ttk.Style().lookup("TFrame", "background") or "#222222"
         self.card_canvas = tk.Canvas(host, highlightthickness=0, bd=0, bg=style_bg)
         scroll = ttk.Scrollbar(host, orient="vertical", command=self.card_canvas.yview)
@@ -554,6 +603,293 @@ class GimbalApp(ttk.Window):
         grid.columnconfigure(0, weight=1, uniform="gimbal")
         grid.columnconfigure(1, weight=1, uniform="gimbal")
 
+    def _build_script(self, page: ttk.Frame) -> None:
+        self.script_frame = page
+        tools = ttk.Frame(page)
+        tools.pack(fill=X)
+        ttk.Button(tools, text="打开", command=self.open_script).pack(side=LEFT)
+        ttk.Button(tools, text="导入", command=self.import_script).pack(side=LEFT, padx=6)
+        ttk.Button(tools, text="保存", command=self.save_script).pack(side=LEFT)
+        ttk.Button(tools, text="开始录制", command=self.toggle_record).pack(side=LEFT, padx=(16, 6))
+        self.record_button = tools.winfo_children()[-1]
+        ttk.Button(tools, text="记录当前位置", command=self.capture_position).pack(side=LEFT)
+        ttk.Combobox(tools, textvariable=self.capture_var, values=("G1", "G2", "G3", "G4"), width=4, state="readonly").pack(side=LEFT, padx=6)
+        mode = ttk.Frame(page)
+        mode.pack(fill=X, pady=6)
+        ttk.Radiobutton(mode, text="到位模式", variable=self.mode_var, value="到位").pack(side=LEFT)
+        ttk.Radiobutton(mode, text="间隔模式", variable=self.mode_var, value="间隔").pack(side=LEFT, padx=8)
+        ttk.Label(mode, text="默认到位：记录 MOVE 后写 WAIT_IDLE，不写墙钟等待。").pack(side=LEFT)
+        run = ttk.Frame(page)
+        run.pack(fill=X, pady=(0, 6))
+        ttk.Button(run, text="运行", command=self.run_script, bootstyle="success").pack(side=LEFT)
+        ttk.Button(run, text="暂停", command=self.pause_script).pack(side=LEFT, padx=6)
+        ttk.Button(run, text="继续", command=self.resume_script).pack(side=LEFT)
+        ttk.Button(run, text="中止", command=self.abort_script, bootstyle="danger").pack(side=LEFT, padx=6)
+        ttk.Label(run, text="循环次数").pack(side=LEFT, padx=(12, 4))
+        ttk.Spinbox(run, from_=1, to=99, textvariable=self.loop_var, width=4).pack(side=LEFT)
+        ttk.Checkbutton(run, text="直到中止", variable=self.until_var).pack(side=LEFT, padx=8)
+        self.script_editor = tk.Text(
+            page,
+            height=16,
+            wrap="none",
+            undo=True,
+            bg="#1b1f24",
+            fg="#e7eef8",
+            insertbackground="#e7eef8",
+            selectbackground="#3d6fbf",
+            relief="flat",
+        )
+        self.script_editor.pack(fill=BOTH, expand=True, pady=4)
+        self.script_editor.tag_configure("current", background="#6b5420", foreground="#fff8e8")
+        ttk.Label(page, textvariable=self.script_status, wraplength=1400, justify="left").pack(anchor="w")
+
+    def _editor_text(self) -> str:
+        return self.script_editor.get("1.0", "end-1c")
+
+    def _set_editor(self, text: str) -> None:
+        state = str(self.script_editor.cget("state"))
+        self.script_editor.configure(state="normal")
+        self.script_editor.delete("1.0", "end")
+        self.script_editor.insert("1.0", text)
+        if state == "disabled":
+            self.script_editor.configure(state="disabled")
+
+    def _mark_script_line(self, line: int | None) -> None:
+        self.script_editor.tag_remove("current", "1.0", "end")
+        if line:
+            self.script_editor.tag_add("current", f"{line}.0", f"{line}.end")
+            self.script_editor.see(f"{line}.0")
+
+    def _now_ms(self) -> int:
+        return int(time.monotonic() * 1000)
+
+    def toggle_record(self) -> None:
+        if self.player.state in {"running", "paused"}:
+            self.script_status.set("回放时不能录制。")
+            return
+        if self.recorder.recording:
+            self._set_editor(self.recorder.stop())
+            self.record_button.configure(text="开始录制")
+            self.script_status.set("录制已停止。")
+            return
+        self.recorder.start(self._editor_text(), self.mode_var.get(), self._now_ms())
+        self._set_editor(self.recorder.text)
+        self.record_button.configure(text="停止录制")
+        if self.mode_var.get() == "到位":
+            self.script_status.set("正在录制。到位模式会在运动后写 WAIT_IDLE。")
+        else:
+            self.script_status.set("正在录制。间隔模式按两次动作的间隔写 WAIT。")
+
+    def record_home(self, index: int) -> None:
+        if not self.recorder.recording or self.player.state in {"running", "paused"}:
+            return
+        self.recorder.add_home([index], self._now_ms())
+        self._set_editor(self.recorder.text)
+        self.script_status.set(f"已记录 {NAMES[index]} 的左有限位回零。")
+
+    def record_stop(self, index: int) -> None:
+        if not self.recorder.recording or self.player.state in {"running", "paused"}:
+            return
+        self.recorder.add_stop([index], self._now_ms())
+        self._set_editor(self.recorder.text)
+
+    def record_pulses(self, index: int, pulses: int) -> None:
+        if not self.recorder.recording or self.player.state in {"running", "paused"}:
+            return
+        per_mm = _blank_number(self.cards[index].cal.counts_per_mm)
+        if per_mm is None or float(per_mm) <= 0:
+            self.script_status.set("导程/counts_per_mm 未标定，这一笔不写入脚本。")
+            return
+        mm = pulses / float(per_mm)
+        reason = self.recorder.add_move([index], rail=mm, servo=None, now_ms=self._now_ms())
+        if reason:
+            self.script_status.set(reason)
+            return
+        self.cards[index].last_rail_mm = mm
+        self._set_editor(self.recorder.text)
+        self.script_status.set(f"已记录导轨 {format_number(mm)} mm，由脉冲和已填写的 counts_per_mm 换算。")
+
+    def record_servo(self, index: int, theta: float) -> None:
+        if not self.recorder.recording or self.player.state in {"running", "paused"}:
+            return
+        card = self.cards[index]
+        if not card.cal.zero_set:
+            self.script_status.set("请先设置零位，舵机角度不写入脚本。")
+            return
+        if not all(_blank_number(getattr(card.cal, key)) is not None for key in ("target_reg", "position_reg", "zero_counts", "counts_per_rev")):
+            self.script_status.set("舵机寄存器或 θ0、每圈计数未填写，角度不写入脚本。")
+            return
+        reason = self.recorder.add_move([index], rail=None, servo=theta, now_ms=self._now_ms())
+        if reason:
+            self.script_status.set(reason)
+            return
+        card.last_servo_deg = theta
+        self._set_editor(self.recorder.text)
+        self.script_status.set(f"已记录舵机 {format_number(theta)}°。")
+
+    def capture_position(self) -> None:
+        index = NAMES.index(self.capture_var.get())
+        card = self.cards[index]
+        rail = card.last_rail_mm
+        servo = card.last_servo_deg
+        source = []
+        if rail is not None:
+            source.append("上一次已校验的导轨目标")
+        if servo is not None:
+            source.append("上一次已校验的舵机角度")
+        if rail is None and servo is None:
+            self.script_status.set("没有控制器读数，也没有已标定的上一次目标。原始脉冲不会当成毫米或角度。")
+            return
+        if card.cal.counts_per_mm.strip() == "" and rail is not None:
+            self.script_status.set("导程/counts_per_mm 未标定。")
+            return
+        was = self.recorder.recording
+        if not was:
+            self.recorder.start(self._editor_text(), self.mode_var.get(), self._now_ms())
+        reason = self.recorder.add_move([index], rail=rail, servo=servo, now_ms=self._now_ms())
+        if not was:
+            self.recorder.recording = False
+        if reason:
+            self.script_status.set(reason)
+            return
+        self._set_editor(self.recorder.text)
+        self.script_status.set("记录当前位置，来源：" + "、".join(source) + "。不是未标定的原始脉冲。")
+
+    def open_script(self) -> None:
+        path = filedialog.askopenfilename(parent=self, filetypes=[("云台脚本", "*.gscr"), ("文本", "*.txt")])
+        if not path:
+            return
+        text = Path(path).read_text(encoding="utf-8")
+        try:
+            parse_script(text)
+        except ScriptError as exc:
+            self.script_status.set(str(exc))
+            return
+        self._set_editor(text)
+        self.script_status.set(f"已打开 {Path(path).name}")
+
+    def import_script(self) -> None:
+        path = filedialog.askopenfilename(parent=self, filetypes=[("云台脚本", "*.gscr"), ("文本", "*.txt")])
+        if not path:
+            return
+        incoming = Path(path).read_text(encoding="utf-8")
+        try:
+            parse_script(incoming)
+        except ScriptError as exc:
+            self.script_status.set(str(exc))
+            return
+        current = self._editor_text().strip()
+        if current.startswith("gscr 1") or "\ngscr 1" in current:
+            body = "\n".join(line for line in incoming.splitlines() if not line.strip().startswith("gscr "))
+            combined = current.rstrip() + "\n" + body.strip() + "\n"
+        else:
+            combined = incoming
+        try:
+            parse_script(combined)
+        except ScriptError as exc:
+            self.script_status.set(str(exc))
+            return
+        self._set_editor(combined)
+        self.script_status.set("已导入，没有写第二条 gscr。")
+
+    def save_script(self) -> None:
+        path = filedialog.asksaveasfilename(parent=self, defaultextension=".gscr", filetypes=[("云台脚本", "*.gscr")])
+        if not path:
+            return
+        Path(path).write_text(self._editor_text().replace("\r\n", "\n"), encoding="utf-8", newline="\n")
+        self.script_status.set(f"已保存 {Path(path).name}")
+
+    def _loops(self) -> int | None:
+        if self.until_var.get():
+            return None
+        try:
+            value = int(float(self.loop_var.get()))
+        except ValueError:
+            return 1
+        return max(1, min(99, value))
+
+    def _card_facts(self, card: GimbalCard) -> GimbalFacts:
+        def number(text: str) -> float | None:
+            parsed = _blank_number(text)
+            return None if parsed is None else float(parsed)
+
+        def whole(text: str) -> int | None:
+            parsed = _blank_number(text)
+            return None if parsed is None else int(parsed)
+
+        return GimbalFacts(
+            counts_per_mm=number(card.cal.counts_per_mm),
+            zero_set=bool(card.cal.zero_set),
+            zero_counts=number(card.cal.zero_counts),
+            counts_per_rev=number(card.cal.counts_per_rev),
+            target_reg=whole(card.cal.target_reg),
+            position_reg=whole(card.cal.position_reg),
+            torque_reg=whole(card.cal.torque_reg),
+            rail_homed=card.rail_homed,
+            speed_rpm=number(card.speed_var.get()),
+            accel=number(card.acc_var.get()),
+            direction=int(card.dir_var.get().split()[0]),
+            last_rail_mm=card.last_rail_mm,
+            last_servo_deg=card.last_servo_deg,
+        )
+
+    def run_script(self) -> None:
+        if self.recorder.recording:
+            self.script_status.set("请先停止录制。")
+            return
+        try:
+            script = parse_script(self._editor_text())
+        except ScriptError as exc:
+            self.script_status.set(str(exc))
+            return
+        facts = [self._card_facts(card) for card in self.cards]
+        if not self.player.begin(script, facts, connected=self.link is not None, armed=self.armed.get(), loops=self._loops()):
+            self.script_status.set(self.player.message)
+            return
+        for card in self.cards:
+            card.set_locked(True)
+        self.script_editor.configure(state="disabled")
+        self.script_status.set(self.player.message)
+
+    def pause_script(self) -> None:
+        self.player.pause()
+        self.script_status.set(self.player.message)
+
+    def resume_script(self) -> None:
+        self.player.resume()
+        self.script_status.set(self.player.message)
+
+    def abort_script(self) -> None:
+        for payload in self.player.abort():
+            self._send_script(payload)
+        self._finish_playback()
+        self.script_status.set(self.player.message)
+
+    def _finish_playback(self) -> None:
+        for card in self.cards:
+            card.set_locked(False)
+        if hasattr(self, "script_editor"):
+            self.script_editor.configure(state="normal")
+
+    def _send_script(self, payload: dict) -> None:
+        gimbal = payload.get("gimbal")
+        if isinstance(gimbal, int) and payload.get("op") in {"abs_mm", "angle", "home_limit"}:
+            self.send_gimbal_config(gimbal - 1)
+            if payload.get("op") == "home_limit" and payload.get("kind") == 2:
+                self.cards[gimbal - 1].rail_homed = True
+        self.send(payload)
+
+    def _script_tick(self) -> None:
+        if self.player.state == "running":
+            for payload in self.player.pump(self._now_ms()):
+                self._send_script(payload)
+            self._mark_script_line(self.player.line_no)
+            loop = "直到中止" if self.player.loop_total is None else f"{self.player.loop_index}/{self.player.loop_total}"
+            self.script_status.set(f"{self.player.message}  ·  循环 {loop}")
+            if self.player.state in {"done", "aborted"}:
+                self._finish_playback()
+        self.after(40, self._script_tick)
+
     def _sync_cards(self, _event=None) -> None:
         self.card_canvas.configure(scrollregion=self.card_canvas.bbox("all"))
         width = self.card_canvas.winfo_width()
@@ -566,7 +902,7 @@ class GimbalApp(ttk.Window):
             return
         current = widget
         while current is not None:
-            if current == self.log_frame:
+            if current == self.log_frame or current == getattr(self, "script_frame", None):
                 return
             current = getattr(current, "master", None)
         delta = getattr(event, "delta", 0) or 0
@@ -586,6 +922,7 @@ class GimbalApp(ttk.Window):
         widget = getattr(self.log, "text", self.log)
         widget.insert(END, text + "\n")
         widget.see(END)
+        self._feed_player(text)
         if "请先设置零位" in text or "只校准这一台" in text:
             for index, name in enumerate(NAMES):
                 if f'"gimbal": {index + 1}' in text or f'"gimbal":{index + 1}' in text:
@@ -593,6 +930,21 @@ class GimbalApp(ttk.Window):
                         self.cards[index].status.set(f"{name} 正在校准步进。舵机尚未设置零位，不回零。")
                     else:
                         self.cards[index].status.set(f"{name} 正在校准。其它台不动。")
+
+    def _feed_player(self, text: str) -> None:
+        raw = text[3:].strip() if text.startswith(">> ") else text.strip()
+        if not raw.startswith("{") or self.player.state not in {"running", "paused"}:
+            return
+        try:
+            event = json.loads(raw)
+        except json.JSONDecodeError:
+            return
+        before = self.player.state
+        self.player.feed(event)
+        if before != "aborted" and self.player.state == "aborted":
+            self._finish_playback()
+            self.script_status.set(self.player.message)
+            self._mark_script_line(self.player.line_no)
 
     def on_line(self, text: str) -> None:
         if threading.current_thread() is threading.main_thread():
@@ -662,6 +1014,10 @@ class GimbalApp(ttk.Window):
         self.link = None
         self.sim = False
         self.armed.set(False)
+        if self.player.state in {"running", "paused"}:
+            self.player.feed({"evt": "err", "msg": "连接已断开，脚本停在当前行"})
+            self._finish_playback()
+            self.script_status.set(self.player.message)
         self.conn_var.set("未连接。没有硬件也可以计算摇臂角度。")
 
     def arm(self) -> None:
@@ -670,6 +1026,11 @@ class GimbalApp(ttk.Window):
         self.conn_var.set(("仿真" if self.sim else "串口") + " · 已解锁" if self.link else "未连接，解锁只在连接后生效")
 
     def estop(self) -> None:
+        playing = self.player.state in {"running", "paused"}
+        self.player.estop()
+        self._finish_playback()
+        if playing:
+            self.script_status.set(self.player.message)
         self.armed.set(False)
         self.send({"cmd": "estop"})
         for card in self.cards:

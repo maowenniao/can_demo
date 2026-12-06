@@ -43,6 +43,9 @@ def test_distance_mode_updates_four_gimbals_without_hardware():
         visible += "\n".join(collect(app))
         assert "解锁" in visible
         assert "武装" not in visible
+        assert "脚本" in visible
+        assert "到位模式" in visible
+        assert "运行" in visible and "中止" in visible
     finally:
         app.destroy()
 
