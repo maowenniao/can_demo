@@ -26,5 +26,22 @@ def test_distance_mode_updates_four_gimbals_without_hardware():
         log = app.log.text.get("1.0", "end")
         assert "uncalibrated" in log
         assert "30" in log
+        app.arm()
+        assert "已解锁" in app.conn_var.get()
+        visible = app.conn_var.get() + "\n" + app.log.text.get("1.0", "end")
+        for child in app.winfo_children():
+            visible += "\n" + str(child)
+        def collect(widget):
+            chunks = []
+            try:
+                chunks.append(str(widget.cget("text")))
+            except Exception:
+                pass
+            for item in widget.winfo_children():
+                chunks.extend(collect(item))
+            return chunks
+        visible += "\n".join(collect(app))
+        assert "解锁" in visible
+        assert "武装" not in visible
     finally:
         app.destroy()

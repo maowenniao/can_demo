@@ -342,7 +342,7 @@ class GimbalApp(ttk.Window):
         ttk.Button(bar, text="连接", command=self.connect_serial, bootstyle="success").pack(side=LEFT, padx=6)
         ttk.Button(bar, text="仿真", command=self.connect_sim, bootstyle="info").pack(side=LEFT)
         ttk.Button(bar, text="断开", command=self.disconnect, bootstyle="secondary-outline").pack(side=LEFT, padx=6)
-        ttk.Button(bar, text="武装", command=self.arm, bootstyle="warning").pack(side=LEFT, padx=(16, 6))
+        ttk.Button(bar, text="解锁", command=self.arm, bootstyle="warning").pack(side=LEFT, padx=(16, 6))
         ttk.Button(bar, text="急停", command=self.estop, bootstyle="danger").pack(side=LEFT)
         ttk.Label(bar, textvariable=self.conn_var).pack(side=RIGHT)
         self.refresh_ports()
@@ -449,7 +449,7 @@ class GimbalApp(ttk.Window):
     def arm(self) -> None:
         self.armed.set(True)
         self.send({"cmd": "arm"})
-        self.conn_var.set(("仿真" if self.sim else "串口") + " · 已武装" if self.link else "未连接，武装只在连接后生效")
+        self.conn_var.set(("仿真" if self.sim else "串口") + " · 已解锁" if self.link else "未连接，解锁只在连接后生效")
 
     def estop(self) -> None:
         self.armed.set(False)

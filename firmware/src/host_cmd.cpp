@@ -377,7 +377,7 @@ Result handle_line(Runtime& runtime, const std::string& line) {
       return result;
     }
     if (motion && !runtime.armed) {
-      result.json = err("not_armed", "运动被拒绝：先武装。急停、停止和读取不受此限");
+      result.json = err("not_armed", "运动被拒绝：请先解锁。急停、停止和读取不受此限");
       return result;
     }
     result.actions.push_back(modbus_action(index + 1, station, frame));
@@ -439,7 +439,7 @@ Result handle_line(Runtime& runtime, const std::string& line) {
         return result;
       }
       if (!runtime.armed) {
-        out << ",\"ok\":false,\"counts\":null,\"code\":\"not_armed\",\"msg\":\"角度已算出，未武装，不下发\"}";
+        out << ",\"ok\":false,\"counts\":null,\"code\":\"not_armed\",\"msg\":\"角度已算出，未解锁，不下发\"}";
         result.json = out.str();
         return result;
       }
@@ -492,7 +492,7 @@ Result handle_line(Runtime& runtime, const std::string& line) {
       return result;
     }
     if (!runtime.armed && !(op == "torque" && value == 0)) {
-      result.json = err("not_armed", "写寄存器需要先武装。扭矩写 0 可以在未武装时发送");
+      result.json = err("not_armed", "写寄存器需要先解锁。扭矩写 0 可以在未解锁时发送");
       return result;
     }
     auto frame =

@@ -128,7 +128,7 @@ class SimLink:
             return
         motion = op in {"abs", "rel", "abs_rev", "home", "home_limit"} or (op == "enable" and payload.get("en") == 0)
         if motion and not self.armed:
-            self._emit({"evt": "err", "code": "not_armed", "msg": "运动被拒绝：先武装", "sim": True})
+            self._emit({"evt": "err", "code": "not_armed", "msg": "运动被拒绝：请先解锁", "sim": True})
             return
         if op in {"abs", "rel"}:
             frame = stepper_absolute(
