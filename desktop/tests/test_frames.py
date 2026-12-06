@@ -21,5 +21,5 @@ def test_limit_and_origin_frames():
 
 def test_function_codes_stay_split():
     assert read_input(1, 0x002A, 2)[1] == 0x04
-    assert read_holding(5, 0x0080, 1)[1] == 0x03
-    assert read_holding(5, 0x0080, 1)[0] == 5
+    assert read_holding(11, 0x0080, 1)[1] == 0x03
+    assert read_holding(11, 0x0080, 1)[0] == 11

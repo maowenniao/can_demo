@@ -78,7 +78,7 @@ class SimLink:
         self.armed = False
         self.queue: queue.Queue[str] = queue.Queue()
         self.calibration: list[dict] = [{} for _ in range(4)]
-        self.servo_station = (5, 6, 7, 8)
+        self.servo_station = (11, 12, 13, 14)
 
     @property
     def connected(self) -> bool:

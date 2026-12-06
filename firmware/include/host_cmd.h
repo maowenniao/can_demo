@@ -21,7 +21,7 @@ struct Action {
 
 struct GimbalSetup {
   uint8_t stepper_station = 1;
-  int servo_station = 5;
+  int servo_station = 11;
   bool target_reg_set = false;
   uint16_t target_reg = 0;
   bool torque_reg_set = false;

@@ -74,7 +74,7 @@ std::string ack_adu(const char* cmd, int gimbal, uint8_t station, const char* op
 Runtime::Runtime() {
   for (int i = 0; i < 4; ++i) {
     gimbal[i].stepper_station = static_cast<uint8_t>(i + 1);
-    gimbal[i].servo_station = 5 + i;
+    gimbal[i].servo_station = 11 + i;
   }
 }
 
@@ -139,14 +139,18 @@ Result handle_line(Runtime& runtime, const std::string& line) {
       GimbalSetup& setup = runtime.gimbal[index];
       double station = 0;
       if (obj.is_null("servo_station")) {
-        setup.servo_station = 5 + index;
+        setup.servo_station = 11 + index;
       } else if (obj.number("servo_station", station)) {
         if (station < 1 || station > 253) {
           result.json = err("bad_station", "舵机站号必须在 1–253，禁止广播 0");
           return result;
         }
         if (station >= 1 && station <= 4) {
-          result.json = err("bad_station", "1–4 是步进站号，舵机用 5–8");
+          result.json = err("bad_station", "1–4 是步进站号，舵机不能重复");
+          return result;
+        }
+        if (station >= 5 && station <= 8) {
+          result.json = err("bad_station", "舵机站号 5–8 已废，现行是 11–14");
           return result;
         }
         setup.servo_station = static_cast<int>(station);

@@ -11,7 +11,7 @@
 {"cmd":"arm"}
 {"cmd":"disarm"}
 {"cmd":"estop"}
-{"cmd":"config","target":"gimbal","gimbal":1,"servo_station":5,"target_reg":null,"torque_reg":null,"zero_counts":null,"counts_per_rev":null}
+{"cmd":"config","target":"gimbal","gimbal":1,"servo_station":11,"target_reg":null,"torque_reg":null,"zero_counts":null,"counts_per_rev":null}
 {"cmd":"stepper","gimbal":2,"op":"abs","dir":0,"acc":100,"speed_rpm":2000,"pulses":512000}
 {"cmd":"stepper","gimbal":1,"op":"stop"}
 {"cmd":"stepper","gimbal":1,"op":"enable","en":0}
@@ -22,7 +22,7 @@
 {"cmd":"servo","gimbal":1,"op":"read","reg":128,"count":1}
 ```
 
-`gimbal` 为 1–4。未改址时步进站号是 1–4，舵机站号是 5–8。`dir` 为 0 正转、1 反转。正常运行的加减速度是 1–200，0 会被拒绝。速度 0–6000 RPM。`pulses` 是计数，51200 等于一圈。`abs_mm` 在 `counts_per_mm` 未配置时拒绝。`home_limit` 的 `kind` 只能是 2（左有限位）或 3（右有限位）。`limits` 的 `enabled` 为 1 时帧是 `01 06 00 99 00 01 98 25`。到位读 `read_arrived`，寄存器 `0x30`。
+`gimbal` 为 1–4。步进站号是 1–4，舵机站号是 11–14。舵机站号 5–8 已废，固件会拒绝。`dir` 为 0 正转、1 反转。正常运行的加减速度是 1–200，0 会被拒绝。速度 0–6000 RPM。`pulses` 是计数，51200 等于一圈。`abs_mm` 在 `counts_per_mm` 未配置时拒绝。`home_limit` 的 `kind` 只能是 2（左有限位）或 3（右有限位）。`limits` 的 `enabled` 为 1 时帧是 `01 06 00 99 00 01 98 25`。到位读 `read_arrived`，寄存器 `0x30`。
 
 `set_addr` 和运动、使能、力矩都不能使用站号 0。
 
@@ -33,9 +33,9 @@
 ## 控制器到主机
 
 ```json
-{"evt":"hello","fw":"0.2.0","bus":"rs485","baud":115200,"stepper_stations":[1,2,3,4],"servo_stations":[5,6,7,8]}
+{"evt":"hello","fw":"0.2.0","bus":"rs485","baud":115200,"stepper_stations":[1,2,3,4],"servo_stations":[11,12,13,14]}
 {"evt":"ack","cmd":"stepper","ok":true,"gimbal":1,"station":1,"op":"abs","adu":"011000F2..."}
-{"evt":"ack","cmd":"servo","ok":false,"station":5,"theta_deg":30,"counts":null,"code":"uncalibrated"}
+{"evt":"ack","cmd":"servo","ok":false,"station":11,"theta_deg":30,"counts":null,"code":"uncalibrated"}
 {"evt":"modbus_rx","hex":"..."}
 {"evt":"err","code":"modbus_timeout","msg":"这一笔没有等到应答"}
 ```

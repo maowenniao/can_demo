@@ -41,8 +41,8 @@ int main() {
   expect(hex(enable) == "01 06 00 FA 00 00 A9 FB", "enable matches manual");
   auto read_pos = modbus::read_input(1, 0x002A, 2, modbus::kCrcLowFirst);
   expect(hex(read_pos) == "01 04 00 2A 00 02 50 03", "read position is function 04");
-  auto servo_read = modbus::read_holding(5, 0x0080, 1, modbus::kCrcLowFirst);
-  expect(servo_read[1] == 0x03 && servo_read[0] == 5, "servo read stays function 03");
+  auto servo_read = modbus::read_holding(11, 0x0080, 1, modbus::kCrcLowFirst);
+  expect(servo_read[1] == 0x03 && servo_read[0] == 11, "servo read stays function 03");
 
   gimbal::GapResult gap = gimbal::theta_from_gap(100, 50);
   expect(gap.ok && gap.theta_deg > 29.9 && gap.theta_deg < 30.1, "distance mode");
@@ -86,7 +86,11 @@ int main() {
   auto servo = hostcmd::handle_line(
       runtime, "{\"cmd\":\"servo\",\"gimbal\":1,\"op\":\"distance\",\"l_mm\":100,\"d_mm\":0}");
   expect(servo.actions.empty() && servo.json.find("uncalibrated") != std::string::npos, "no invented counts");
-  expect(servo.json.find("\"station\":5") != std::string::npos, "G1 servo station is 5");
+  expect(servo.json.find("\"station\":11") != std::string::npos, "G1 servo station is 11");
+  auto retired = hostcmd::handle_line(runtime, "{\"cmd\":\"config\",\"target\":\"gimbal\",\"gimbal\":1,\"servo_station\":5}");
+  expect(retired.actions.empty() && retired.json.find("bad_station") != std::string::npos, "stations 5-8 rejected");
+  auto g4 = hostcmd::handle_line(runtime, "{\"cmd\":\"servo\",\"gimbal\":4,\"op\":\"read\",\"reg\":128,\"count\":1}");
+  expect(g4.actions.size() == 1 && g4.actions[0].station == 14, "G4 servo station is 14");
 
   if (g_failed) {
     fprintf(stderr, "%d failed\n", g_failed);

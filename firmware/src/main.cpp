@@ -80,7 +80,7 @@ void setup() {
   Serial.println(
       "{\"evt\":\"hello\",\"fw\":\"0.2.0\",\"board\":\"ESP32-S3-RS485-CAN\",\"sku\":32154,"
       "\"bus\":\"rs485\",\"baud\":115200,\"stepper_stations\":[1,2,3,4],"
-      "\"servo_stations\":[5,6,7,8],\"armed\":false,\"cdc\":\"jsonl\"}");
+      "\"servo_stations\":[11,12,13,14],\"armed\":false,\"cdc\":\"jsonl\"}");
 }
 
 void loop() {

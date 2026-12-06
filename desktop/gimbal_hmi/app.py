@@ -40,7 +40,7 @@ class GimbalCard(ttk.Labelframe):
     def __init__(self, master, index: int, cal: GimbalCal, app: "GimbalApp") -> None:
         super().__init__(
             master,
-            text=f"  {NAMES[index]}    步进站号 {index + 1}    舵机站号 {index + 5}  ",
+            text=f"  {NAMES[index]}    步进站号 {index + 1}    舵机站号 {index + 11}  ",
             padding=10,
         )
         self.index = index
@@ -267,7 +267,7 @@ class CalibrationDialog(ttk.Toplevel):
         for label, key in (
             ("步进每圈脉冲", "pulses_per_rev"),
             ("导程 mm/圈", "lead_mm"),
-            ("舵机站号，空则用 5–8", "servo_station"),
+            ("舵机站号，空则用 11–14", "servo_station"),
             ("θ=0 时的计数", "zero_counts"),
             ("舵机每圈计数", "counts_per_rev"),
             ("目标位置寄存器", "target_reg"),
@@ -352,7 +352,7 @@ class GimbalApp(ttk.Window):
         self.log = ScrolledText(log_frame, height=6, auto_hide=True)
         self.log.pack(fill=X)
         self._write_log(
-            "界面已启动。步进 G1–G4 站号 1–4，舵机站号 5–8，共用 115200 8N1。"
+            "界面已启动。步进 G1–G4 站号 1–4，舵机站号 11–14，共用 115200 8N1。"
             "新的 PD57S1 出厂是私有协议、地址 01H，要单机先切到 Modbus 再改址，然后才能并网。"
         )
 
