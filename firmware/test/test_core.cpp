@@ -49,14 +49,34 @@ int main() {
 
   hostcmd::Runtime runtime;
   auto denied = hostcmd::handle_line(
-      runtime, "{\"cmd\":\"stepper\",\"gimbal\":1,\"op\":\"abs\",\"dir\":0,\"acc\":0,\"speed_rpm\":10,\"pulses\":1}");
+      runtime, "{\"cmd\":\"stepper\",\"gimbal\":1,\"op\":\"abs\",\"dir\":0,\"acc\":10,\"speed_rpm\":10,\"pulses\":1}");
   expect(denied.json.find("not_armed") != std::string::npos && denied.actions.empty(), "motion locked");
+  hostcmd::handle_line(runtime, "{\"cmd\":\"arm\"}");
+  auto direct = hostcmd::handle_line(
+      runtime, "{\"cmd\":\"stepper\",\"gimbal\":1,\"op\":\"abs\",\"dir\":0,\"acc\":0,\"speed_rpm\":10,\"pulses\":1}");
+  expect(direct.actions.empty() && direct.json.find("bad_motion") != std::string::npos, "accel 0 refused");
+  hostcmd::handle_line(runtime, "{\"cmd\":\"disarm\"}");
   auto broadcast = hostcmd::handle_line(runtime, "{\"cmd\":\"stepper\",\"gimbal\":1,\"op\":\"set_addr\",\"new_addr\":0}");
   expect(broadcast.actions.empty() && broadcast.json.find("bad_addr") != std::string::npos, "no broadcast");
   auto estop = hostcmd::handle_line(runtime, "{\"cmd\":\"estop\"}");
   expect(estop.actions.size() == 4, "estop four steppers");
   expect(estop.actions[0].station == 1 && estop.actions[3].station == 4, "stepper stations 1-4");
   expect(estop.actions[0].bytes[1] == 0x06 && estop.actions[0].bytes[3] == 0xFC, "estop is FC");
+  expect(hex(estop.actions[0].bytes) == "01 06 00 FC 00 01 88 3A", "stop frame");
+  auto limits = hostcmd::handle_line(runtime, "{\"cmd\":\"stepper\",\"gimbal\":1,\"op\":\"limits\",\"enabled\":1}");
+  expect(limits.actions.size() == 1 && hex(limits.actions[0].bytes) == "01 06 00 99 00 01 98 25", "open both limits");
+  auto left = hostcmd::handle_line(runtime, "{\"cmd\":\"stepper\",\"gimbal\":1,\"op\":\"set_left_origin\",\"counts\":51200}");
+  expect(left.actions.size() == 1 && hex(left.actions[0].bytes) == "01 10 00 90 00 02 04 00 00 C8 00 AD 03", "left origin");
+  auto right = hostcmd::handle_line(runtime, "{\"cmd\":\"stepper\",\"gimbal\":1,\"op\":\"set_right_origin\",\"counts\":51200}");
+  expect(right.actions.size() == 1 && hex(right.actions[0].bytes) == "01 10 00 98 00 02 04 00 00 C8 00 AC A5", "right origin");
+  auto unlimited = hostcmd::handle_line(
+      runtime, "{\"cmd\":\"stepper\",\"gimbal\":1,\"op\":\"home_limit\",\"kind\":1,\"dir\":0,\"speed_rpm\":200}");
+  expect(unlimited.actions.empty() && unlimited.json.find("unlimited_home") != std::string::npos, "unlimited homing refused");
+  auto arrived = hostcmd::handle_line(runtime, "{\"cmd\":\"stepper\",\"gimbal\":1,\"op\":\"read_arrived\"}");
+  expect(arrived.actions.size() == 1 && hex(arrived.actions[0].bytes) == "01 04 00 30 00 01 31 C5", "arrived flag is 0x30");
+  auto mm = hostcmd::handle_line(
+      runtime, "{\"cmd\":\"stepper\",\"gimbal\":1,\"op\":\"abs_mm\",\"dir\":0,\"acc\":10,\"speed_rpm\":10,\"mm\":1}");
+  expect(mm.actions.empty() && mm.json.find("no_mm") != std::string::npos, "mm refused without ratio");
   hostcmd::handle_line(runtime, "{\"cmd\":\"arm\"}");
   auto moved = hostcmd::handle_line(
       runtime, "{\"cmd\":\"stepper\",\"gimbal\":2,\"op\":\"abs\",\"dir\":0,\"acc\":100,\"speed_rpm\":2000,\"pulses\":512000}");

@@ -74,7 +74,7 @@ class GimbalCard(ttk.Labelframe):
         self.acc_var = tk.StringVar()
         self.speed_var = tk.StringVar()
         self.pulses_var = tk.StringVar()
-        ttk.Label(step, text="步进绝对位置，单位是脉冲").pack(anchor="w")
+        ttk.Label(step, text="绝对位置按计数。51200 计数 = 一圈，不换算毫米。加减速度 1–200。").pack(anchor="w")
         row = ttk.Frame(step)
         row.pack(fill=X, pady=2)
         ttk.Label(row, text="方向").pack(side=LEFT)
@@ -87,6 +87,11 @@ class GimbalCard(ttk.Labelframe):
         buttons.pack(fill=X, pady=4)
         ttk.Button(buttons, text="绝对位置", command=self.send_absolute, bootstyle="info-outline").pack(side=LEFT)
         ttk.Button(buttons, text="停止", command=self.send_stop, bootstyle="secondary-outline").pack(side=LEFT, padx=6)
+        ttk.Button(buttons, text="读到位", command=self.read_arrived, bootstyle="secondary-outline").pack(side=LEFT)
+        limit_row = ttk.Frame(step)
+        limit_row.pack(fill=X, pady=2)
+        ttk.Button(limit_row, text="开启两端限位", command=self.enable_limits, bootstyle="secondary-outline").pack(side=LEFT)
+        ttk.Button(limit_row, text="左有限位回零", command=lambda: self.home_limit(2), bootstyle="secondary-outline").pack(side=LEFT, padx=6)
         ttk.Button(buttons, text="标定", command=self.open_calibration, bootstyle="link").pack(side=RIGHT)
 
         ttk.Label(self, textvariable=self.status, wraplength=520, justify="left").pack(anchor="w", pady=(6, 0))
@@ -187,6 +192,9 @@ class GimbalCard(ttk.Labelframe):
         except ValueError:
             self.status.set("绝对位置需要方向、加速度、速度和脉冲。脉冲没有默认值。")
             return
+        if acc < 1 or acc > 200:
+            self.status.set("正常运行加减速度须为 1–200。0 是直接启动，不下发。")
+            return
         self.app.send(
             {
                 "cmd": "stepper",
@@ -201,6 +209,30 @@ class GimbalCard(ttk.Labelframe):
 
     def send_stop(self) -> None:
         self.app.send({"cmd": "stepper", "gimbal": self.index + 1, "op": "stop"})
+
+    def read_arrived(self) -> None:
+        self.app.send({"cmd": "stepper", "gimbal": self.index + 1, "op": "read_arrived"})
+
+    def enable_limits(self) -> None:
+        self.app.send({"cmd": "stepper", "gimbal": self.index + 1, "op": "limits", "enabled": 1})
+
+    def home_limit(self, kind: int) -> None:
+        try:
+            direction = int(self.dir_var.get().split()[0])
+            speed = int(float(self.speed_var.get()))
+        except ValueError:
+            self.status.set("有限位回零需要方向和速度。速度没有默认值。")
+            return
+        self.app.send(
+            {
+                "cmd": "stepper",
+                "gimbal": self.index + 1,
+                "op": "home_limit",
+                "kind": kind,
+                "dir": direction,
+                "speed_rpm": speed,
+            }
+        )
 
     def open_calibration(self) -> None:
         CalibrationDialog(self.app, self)
@@ -223,6 +255,7 @@ class CalibrationDialog(ttk.Toplevel):
             "target_reg": tk.StringVar(value=cal.target_reg),
             "torque_reg": tk.StringVar(value=cal.torque_reg),
             "position_reg": tk.StringVar(value=cal.position_reg),
+            "counts_per_mm": tk.StringVar(value=cal.counts_per_mm),
         }
         frame = ttk.Frame(self, padding=14)
         frame.pack(fill=BOTH, expand=True)
@@ -240,12 +273,13 @@ class CalibrationDialog(ttk.Toplevel):
             ("目标位置寄存器", "target_reg"),
             ("扭矩寄存器", "torque_reg"),
             ("当前位置寄存器", "position_reg"),
+            ("实测 counts/mm", "counts_per_mm"),
         ):
             row = ttk.Frame(frame)
             row.pack(fill=X, pady=2)
             ttk.Label(row, text=label, width=18).pack(side=LEFT)
             ttk.Entry(row, textvariable=self.vars[key]).pack(side=LEFT, fill=X, expand=True)
-        ttk.Button(frame, text="填入手册所述 51200 脉冲/圈（待核对）", command=self.fill_51200, bootstyle="link").pack(anchor="w")
+        ttk.Button(frame, text="填入每圈 51200 计数（只表示一圈，不换算毫米）", command=self.fill_51200, bootstyle="link").pack(anchor="w")
         ttk.Button(frame, text="填入官网 4096 步/圈（不能替代内存表）", command=self.fill_4096, bootstyle="link").pack(anchor="w")
         ttk.Button(frame, text="载入 SM2924BLMB 工作参考表（待实机核对）", command=self.fill_reference, bootstyle="link").pack(anchor="w")
         ttk.Label(frame, text=SM2924_REFERENCE["source"], wraplength=420).pack(anchor="w", pady=6)
@@ -295,7 +329,7 @@ class GimbalApp(ttk.Window):
         ttk.Label(banner, text="四台双轴云台", font=(self.font[0], 18, "bold")).pack(anchor="w")
         ttk.Label(
             banner,
-            text="唯一现场总线是隔离 RS485。步进站号 1–4，舵机站号 5–8。距离模式：θ = arcsin(1 − d/l)，d = l·(1 − sin θ)，顺时针 0–90°。",
+            text="PD57S1 为 RS485-PLC 零售版。左限位 0 mm 接 DIR，右限位 2000 mm 接 EN，低电平触发。COM 接 3.3–24 V 高电平，与开关高电平一致，不接 GND，电压未确认所以不写死 5 V。EN 不当到位输出。",
             wraplength=1180,
         ).pack(anchor="w")
 
@@ -375,6 +409,7 @@ class GimbalApp(ttk.Window):
             "torque_reg": _blank_number(cal.torque_reg),
             "zero_counts": _blank_number(cal.zero_counts),
             "counts_per_rev": _blank_number(cal.counts_per_rev),
+            "counts_per_mm": _blank_number(cal.counts_per_mm),
         }
         if self.link is not None:
             self.link.send(payload)

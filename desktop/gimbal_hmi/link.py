@@ -117,7 +117,16 @@ class SimLink:
     def _stepper(self, payload: dict) -> None:
         gimbal = int(payload.get("gimbal", 0))
         op = payload.get("op")
-        motion = op in {"abs", "rel", "speed"} or (op == "enable" and payload.get("en") == 0)
+        if op in {"abs", "rel", "abs_mm", "abs_rev"} and payload.get("acc") == 0:
+            self._emit({"evt": "err", "code": "bad_motion", "sim": True, "msg": "正常运行禁止加减速度 0"})
+            return
+        if op == "home_limit" and payload.get("kind") not in (2, 3):
+            self._emit({"evt": "err", "code": "unlimited_home", "sim": True, "msg": "只用有限位回零"})
+            return
+        if op == "abs_mm":
+            self._emit({"evt": "err", "code": "no_mm", "sim": True, "msg": "仿真未提供毫米传动比"})
+            return
+        motion = op in {"abs", "rel", "abs_rev", "home", "home_limit"} or (op == "enable" and payload.get("en") == 0)
         if motion and not self.armed:
             self._emit({"evt": "err", "code": "not_armed", "msg": "运动被拒绝：先武装", "sim": True})
             return

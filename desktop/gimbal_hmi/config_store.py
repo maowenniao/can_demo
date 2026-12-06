@@ -30,6 +30,7 @@ class GimbalCal:
     target_reg: str = ""
     torque_reg: str = ""
     position_reg: str = ""
+    counts_per_mm: str = ""
     reference_filled: bool = False
 
 
@@ -39,6 +40,7 @@ class AppConfig:
     use_sm2924_reference: bool = False
     servo_baud: str = "115200"
     cdc_baud: str = "115200"
+    com_voltage_note: str = ""
     gimbals: list[GimbalCal] = field(default_factory=lambda: [GimbalCal() for _ in range(4)])
 
 
@@ -62,6 +64,7 @@ def load_config() -> AppConfig:
         use_sm2924_reference=bool(raw.get("use_sm2924_reference", False)),
         servo_baud=str(raw.get("servo_baud", "115200")),
         cdc_baud=str(raw.get("cdc_baud", "115200")),
+        com_voltage_note=str(raw.get("com_voltage_note", "")),
         gimbals=gimbals[:4],
     )
 

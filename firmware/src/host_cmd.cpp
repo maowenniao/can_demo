@@ -180,6 +180,17 @@ Result handle_line(Runtime& runtime, const std::string& line) {
         setup.counts_per_rev = cpr;
         setup.counts_per_rev_set = true;
       }
+      double per_mm = 0;
+      if (obj.is_null("counts_per_mm")) {
+        setup.counts_per_mm_set = false;
+      } else if (obj.number("counts_per_mm", per_mm)) {
+        if (!(per_mm > 0)) {
+          result.json = err("bad_ratio", "counts_per_mm 必须由实测传动比给出，且大于 0");
+          return result;
+        }
+        setup.counts_per_mm = per_mm;
+        setup.counts_per_mm_set = true;
+      }
       bool cw = true;
       if (obj.boolean("clockwise_positive", cw)) {
         setup.clockwise_positive = cw;
@@ -217,6 +228,16 @@ Result handle_line(Runtime& runtime, const std::string& line) {
       frame = modbus::write_single(station, 0x0004, 0x0001, kCrc);
     } else if (op == "read_pos") {
       frame = modbus::read_input(station, 0x002A, 2, kCrc);
+    } else if (op == "read_arrived") {
+      frame = modbus::read_input(station, 0x0030, 1, kCrc);
+    } else if (op == "read_status") {
+      frame = modbus::read_input(station, 0x002C, 1, kCrc);
+    } else if (op == "read_enable") {
+      frame = modbus::read_input(station, 0x002F, 1, kCrc);
+    } else if (op == "read_home_params") {
+      frame = modbus::read_input(station, 0x0094, 9, kCrc);
+    } else if (op == "read_home_status") {
+      frame = modbus::read_input(station, 0x0096, 1, kCrc);
     } else if (op == "set_addr") {
       double newer = 0;
       if (!obj.number("new_addr", newer) || newer < 1 || newer > 255) {
@@ -230,42 +251,123 @@ Result handle_line(Runtime& runtime, const std::string& line) {
       motion = true;
       double mode = 0;
       if (!obj.number("mode", mode) || mode < 0 || mode > 2) {
-        result.json = err("bad_home", "回零 mode 只能是手册列出的 0、1 或 2");
+        result.json = err("bad_home", "回零 mode 只能是手册列出的 0 单圈、1 就近、2 多圈");
         return result;
       }
       frame = modbus::write_single(station, 0x0092, static_cast<uint16_t>(mode), kCrc);
     } else if (op == "home_break") {
       frame = modbus::write_single(station, 0x0093, 0x0001, kCrc);
-    } else if (op == "abs" || op == "rel") {
+    } else if (op == "limits") {
+      double enabled = 0;
+      if (!obj.number("enabled", enabled) || (enabled != 0 && enabled != 1)) {
+        result.json = err("bad_limits", "左右限位只能写 0 关闭或 1 开启");
+        return result;
+      }
+      frame = modbus::write_single(station, 0x0099, static_cast<uint16_t>(enabled), kCrc);
+    } else if (op == "set_left_origin" || op == "set_right_origin") {
+      double counts = 0;
+      if (!obj.number("counts", counts) || counts < -2147483648.0 || counts > 2147483647.0) {
+        result.json = err("bad_origin", "限位原点是手册中的 int32 计数，不是毫米");
+        return result;
+      }
+      const uint32_t bits = static_cast<uint32_t>(static_cast<int32_t>(counts));
+      const uint8_t data[4] = {
+          static_cast<uint8_t>((bits >> 24) & 0xFF),
+          static_cast<uint8_t>((bits >> 16) & 0xFF),
+          static_cast<uint8_t>((bits >> 8) & 0xFF),
+          static_cast<uint8_t>(bits & 0xFF),
+      };
+      frame = modbus::write_multiple(station, op == "set_left_origin" ? 0x0090 : 0x0098, data, 4, kCrc);
+    } else if (op == "home_limit") {
+      motion = true;
+      double kind = 0;
+      double dir = 0;
+      double speed = 0;
+      if (!obj.number("kind", kind) || !obj.number("dir", dir) || !obj.number("speed_rpm", speed)) {
+        result.json = err("bad_home", "有限位回零需要 kind、dir、speed_rpm");
+        return result;
+      }
+      if (kind != 2 && kind != 3) {
+        result.json = err("unlimited_home", "本项目只用有限位回零：2 左、3 右。0 和 1 是无限位电流顶死，拒绝");
+        return result;
+      }
+      if (dir != 0 && dir != 1) {
+        result.json = err("bad_home", "dir 只能是 0 正转或 1 反转");
+        return result;
+      }
+      if (speed < 0 || speed > 6000) {
+        result.json = err("bad_home", "回零速度范围是手册的 0–6000 RPM");
+        return result;
+      }
+      if (obj.has("current_ma") && !obj.is_null("current_ma")) {
+        result.json = err("unlimited_home", "限位电流只用于无限位回零，本项目不写该字段");
+        return result;
+      }
+      const uint32_t rpm = static_cast<uint32_t>(speed);
+      const uint8_t data[8] = {
+          static_cast<uint8_t>(kind),
+          static_cast<uint8_t>(dir),
+          static_cast<uint8_t>((rpm >> 24) & 0xFF),
+          static_cast<uint8_t>((rpm >> 16) & 0xFF),
+          static_cast<uint8_t>((rpm >> 8) & 0xFF),
+          static_cast<uint8_t>(rpm & 0xFF),
+          0,
+          0,
+      };
+      frame = modbus::write_multiple(station, 0x0091, data, 8, kCrc);
+    } else if (op == "abs" || op == "rel" || op == "abs_mm" || op == "abs_rev") {
       motion = true;
       double dir = 0;
       double acc = 0;
       double speed = 0;
       double pulses = 0;
-      if (!obj.number("dir", dir) || !obj.number("acc", acc) || !obj.number("speed_rpm", speed) ||
-          !obj.number("pulses", pulses)) {
-        result.json = err("bad_motion", "位置指令需要 dir、acc、speed_rpm、pulses");
+      if (!obj.number("dir", dir) || !obj.number("acc", acc) || !obj.number("speed_rpm", speed)) {
+        result.json = err("bad_motion", "位置指令需要 dir、acc、speed_rpm");
+        return result;
+      }
+      if (op == "abs_mm") {
+        double mm = 0;
+        if (!runtime.gimbal[index].counts_per_mm_set) {
+          result.json = err("no_mm", "没有实测传动比或两端标定，拒绝把毫米换成计数。51200 只表示一圈");
+          return result;
+        }
+        if (!obj.number("mm", mm)) {
+          result.json = err("bad_motion", "毫米运动需要 mm");
+          return result;
+        }
+        pulses = mm * runtime.gimbal[index].counts_per_mm;
+      } else if (op == "abs_rev") {
+        double revs = 0;
+        if (!obj.number("revs", revs)) {
+          result.json = err("bad_motion", "按圈运动需要 revs");
+          return result;
+        }
+        pulses = revs * 51200.0;
+      } else if (!obj.number("pulses", pulses)) {
+        result.json = err("bad_motion", "计数运动需要 pulses");
         return result;
       }
       if (dir != 0 && dir != 1) {
         result.json = err("bad_motion", "dir 只能是 0（正转）或 1（反转）");
         return result;
       }
-      if (acc < 0 || acc > 200 || speed < 0 || speed > 6000 || pulses < 0 || pulses > 4294967295.0) {
-        result.json = err("bad_motion", "加速度 0–200，速度 0–6000 RPM，脉冲为手册中的 uint32");
+      if (acc < 1 || acc > 200 || speed < 0 || speed > 6000 || pulses < 0 || pulses > 4294967295.0) {
+        result.json = err("bad_motion", "正常运行加减速度须为 1–200，0 是直接启动；速度 0–6000 RPM");
         return result;
       }
+      const uint32_t pulse_bits = static_cast<uint32_t>(pulses);
       const uint8_t data[8] = {
           static_cast<uint8_t>(dir),
           static_cast<uint8_t>(acc),
           static_cast<uint8_t>((static_cast<uint16_t>(speed) >> 8) & 0xFF),
           static_cast<uint8_t>(static_cast<uint16_t>(speed) & 0xFF),
-          static_cast<uint8_t>((static_cast<uint32_t>(pulses) >> 24) & 0xFF),
-          static_cast<uint8_t>((static_cast<uint32_t>(pulses) >> 16) & 0xFF),
-          static_cast<uint8_t>((static_cast<uint32_t>(pulses) >> 8) & 0xFF),
-          static_cast<uint8_t>(static_cast<uint32_t>(pulses) & 0xFF),
+          static_cast<uint8_t>((pulse_bits >> 24) & 0xFF),
+          static_cast<uint8_t>((pulse_bits >> 16) & 0xFF),
+          static_cast<uint8_t>((pulse_bits >> 8) & 0xFF),
+          static_cast<uint8_t>(pulse_bits & 0xFF),
       };
-      frame = modbus::write_multiple(station, op == "abs" ? 0x00F2 : 0x00F3, data, 8, kCrc);
+      const uint16_t reg = op == "rel" ? 0x00F3 : 0x00F2;
+      frame = modbus::write_multiple(station, reg, data, 8, kCrc);
     } else {
       result.json = err("bad_op", "不认识的步进操作");
       return result;

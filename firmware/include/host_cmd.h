@@ -30,6 +30,8 @@ struct GimbalSetup {
   double zero_counts = 0;
   bool counts_per_rev_set = false;
   double counts_per_rev = 0;
+  bool counts_per_mm_set = false;
+  double counts_per_mm = 0;
   bool clockwise_positive = true;
 };
 
