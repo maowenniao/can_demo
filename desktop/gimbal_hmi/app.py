@@ -17,6 +17,11 @@ from gimbal_hmi.geometry import gap_mm_from_theta, theta_deg_from_gap
 from gimbal_hmi.link import SerialLink, SimLink, list_serial_ports
 
 NAMES = ("G1", "G2", "G3", "G4")
+STEPPER_BG = "#1d4e89"
+STEPPER_FG = "#e7f1ff"
+SERVO_BG = "#e09a2b"
+SERVO_FG = "#2b1d08"
+PULSE_HINT = "绝对位置按计数。51200 计数 = 一圈，不换算毫米。\n加减速度必须是 1–200。"
 
 
 def _font(root: tk.Misc) -> tuple[str, int]:
@@ -27,6 +32,43 @@ def _font(root: tk.Misc) -> tuple[str, int]:
         if name in families:
             return (name, 10)
     return ("TkDefaultFont", 10)
+
+
+class ConfirmDialog(tk.Toplevel):
+    """二次确认。按钮用「确定」「取消」，不走系统 OK/Cancel。"""
+
+    def __init__(self, parent: tk.Misc, title: str, body: str) -> None:
+        super().__init__(parent)
+        self.title(title)
+        self.resizable(False, False)
+        self.transient(parent)
+        self.result = False
+        frame = ttk.Frame(self, padding=16)
+        frame.pack(fill=BOTH, expand=True)
+        ttk.Label(frame, text=body, wraplength=380, justify="left").pack(anchor="w")
+        row = ttk.Frame(frame)
+        row.pack(fill=X, pady=(14, 0))
+        ttk.Button(row, text="取消", command=self._cancel).pack(side=RIGHT)
+        ttk.Button(row, text="确定", command=self._ok, bootstyle="warning").pack(side=RIGHT, padx=(0, 8))
+        self.bind("<Escape>", lambda _event: self._cancel())
+        self.protocol("WM_DELETE_WINDOW", self._cancel)
+        self.grab_set()
+        self.update_idletasks()
+        self.geometry(f"+{parent.winfo_rootx() + 80}+{parent.winfo_rooty() + 120}")
+
+    def _ok(self) -> None:
+        self.result = True
+        self.destroy()
+
+    def _cancel(self) -> None:
+        self.result = False
+        self.destroy()
+
+    @classmethod
+    def ask(cls, parent: tk.Misc, title: str, body: str) -> bool:
+        dialog = cls(parent, title, body)
+        parent.wait_window(dialog)
+        return dialog.result
 
 
 def _blank_number(text: str):
@@ -52,64 +94,104 @@ class GimbalCard(ttk.Labelframe):
         self.status = tk.StringVar(value="角度可在本地计算。下发前要有站号、寄存器和零点。")
         self.geometry_ok = False
 
-        form = ttk.Frame(self)
-        form.pack(fill=X)
-        self._field(form, "臂长 l mm", self.l_var, 0)
-        self._field(form, "间隙 d mm", self.d_var, 1)
-        self._field(form, "θ °", self.theta_var, 2)
+        self.status_label = ttk.Label(self, textvariable=self.status, justify="left", wraplength=640)
+        self.status_label.pack(side="bottom", fill=X, pady=(8, 0))
 
-        actions = ttk.Frame(self)
-        actions.pack(fill=X, pady=(8, 4))
-        ttk.Button(actions, text="由间隙算角度", command=self.compute_from_gap, bootstyle="secondary").pack(side=LEFT)
-        ttk.Button(actions, text="由角度算间隙", command=self.compute_from_theta, bootstyle="secondary").pack(side=LEFT, padx=6)
-        ttk.Button(actions, text="下发距离模式", command=self.send_distance, bootstyle="warning").pack(side=LEFT)
+        combo = ttk.Frame(self)
+        combo.pack(side="bottom", fill=X, pady=(8, 0))
+        ttk.Label(combo, text="本台组合").pack(side=LEFT)
+        ttk.Button(combo, text="校准", command=self.calibrate_this, bootstyle="warning").pack(side=LEFT, padx=6)
+        ttk.Label(combo, text="只动这一台：先步进，再同台舵机").pack(side=LEFT, padx=(0, 8))
+        ttk.Button(combo, text="标定", command=self.open_calibration, bootstyle="link").pack(side=RIGHT)
 
-        body = ttk.Frame(self)
-        body.pack(fill=BOTH, expand=True, pady=(4, 0))
-        self.canvas = tk.Canvas(body, width=210, height=112, highlightthickness=0, bg="#22262e")
+        columns = ttk.Frame(self)
+        columns.pack(fill=BOTH, expand=True)
+        columns.columnconfigure(0, weight=1)
+        columns.columnconfigure(1, weight=1)
+
+        servo = self._block(columns, "摇臂 / 舵机", SERVO_BG, SERVO_FG)
+        servo.grid(row=0, column=0, sticky="nsew", padx=(0, 4))
+        servo_body = tk.Frame(servo, bg=SERVO_BG)
+        servo_body.pack(fill=X)
+        self.canvas = tk.Canvas(servo_body, width=168, height=96, highlightthickness=0, bg="#2a2118")
         self.canvas.pack(side=LEFT, padx=(0, 8))
-        step = ttk.Frame(body)
-        step.pack(side=LEFT, fill=BOTH, expand=True)
-        self.dir_var = tk.StringVar(value="0")
+        fields = tk.Frame(servo_body, bg=SERVO_BG)
+        fields.pack(side=LEFT, fill=BOTH, expand=True)
+        self._field(fields, "臂长 l mm", self.l_var, 0, SERVO_BG, SERVO_FG)
+        self._field(fields, "间隙 d mm", self.d_var, 1, SERVO_BG, SERVO_FG)
+        self._field(fields, "θ °", self.theta_var, 2, SERVO_BG, SERVO_FG)
+        servo_buttons = tk.Frame(servo, bg=SERVO_BG)
+        servo_buttons.pack(fill=X, pady=(8, 0))
+        self._flat_button(servo_buttons, "由间隙算角度", self.compute_from_gap, 0, 0)
+        self._flat_button(servo_buttons, "由角度算间隙", self.compute_from_theta, 0, 1)
+        self._flat_button(servo_buttons, "下发距离模式", self.send_distance, 1, 0)
+        self._flat_button(servo_buttons, "设置零位", self.set_servo_zero, 1, 1)
+
+        step = self._block(columns, "直线导轨 / 步进", STEPPER_BG, STEPPER_FG)
+        step.grid(row=0, column=1, sticky="nsew", padx=(4, 0))
+        self.dir_var = tk.StringVar(value="0 正转")
         self.acc_var = tk.StringVar()
         self.speed_var = tk.StringVar()
         self.pulses_var = tk.StringVar()
-        ttk.Label(step, text="绝对位置按计数。51200 计数 = 一圈，不换算毫米。加减速度 1–200。").pack(anchor="w")
-        row = ttk.Frame(step)
-        row.pack(fill=X, pady=2)
-        ttk.Label(row, text="方向").pack(side=LEFT)
-        ttk.Combobox(row, textvariable=self.dir_var, values=("0 正转", "1 反转"), width=10, state="readonly").pack(side=LEFT, padx=4)
-        self.dir_var.set("0 正转")
-        self._inline(step, "加速度", self.acc_var)
-        self._inline(step, "速度 RPM", self.speed_var)
-        self._inline(step, "脉冲", self.pulses_var)
-        buttons = ttk.Frame(step)
-        buttons.pack(fill=X, pady=4)
-        ttk.Button(buttons, text="绝对位置", command=self.send_absolute, bootstyle="info-outline").pack(side=LEFT)
-        ttk.Button(buttons, text="停止", command=self.send_stop, bootstyle="secondary-outline").pack(side=LEFT, padx=6)
-        ttk.Button(buttons, text="读到位", command=self.read_arrived, bootstyle="secondary-outline").pack(side=LEFT)
-        limit_row = ttk.Frame(step)
-        limit_row.pack(fill=X, pady=2)
-        ttk.Button(limit_row, text="开启两端限位", command=self.enable_limits, bootstyle="secondary-outline").pack(side=LEFT)
-        ttk.Button(limit_row, text="左有限位回零", command=lambda: self.home_limit(2), bootstyle="secondary-outline").pack(side=LEFT, padx=6)
-        ttk.Button(limit_row, text="校准", command=self.calibrate_this, bootstyle="warning-outline").pack(side=LEFT)
-        ttk.Button(limit_row, text="设置零位", command=self.set_servo_zero, bootstyle="secondary-outline").pack(side=LEFT, padx=6)
-        ttk.Button(buttons, text="标定", command=self.open_calibration, bootstyle="link").pack(side=RIGHT)
-
-        ttk.Label(self, textvariable=self.status, wraplength=520, justify="left").pack(anchor="w", pady=(6, 0))
+        self.hint_label = tk.Label(
+            step,
+            text=PULSE_HINT,
+            justify="left",
+            anchor="w",
+            bg=STEPPER_BG,
+            fg=STEPPER_FG,
+            wraplength=300,
+        )
+        self.hint_label.pack(anchor="w", fill=X)
+        step.bind("<Configure>", self._fit_hint, add="+")
+        dir_row = tk.Frame(step, bg=STEPPER_BG)
+        dir_row.pack(fill=X, pady=2)
+        tk.Label(dir_row, text="方向", bg=STEPPER_BG, fg=STEPPER_FG).pack(side=LEFT)
+        ttk.Combobox(
+            dir_row, textvariable=self.dir_var, values=("0 正转", "1 反转"), width=10, state="readonly"
+        ).pack(side=LEFT, padx=4)
+        self._inline(step, "加速度", self.acc_var, STEPPER_BG, STEPPER_FG)
+        self._inline(step, "速度 RPM", self.speed_var, STEPPER_BG, STEPPER_FG)
+        self._inline(step, "脉冲", self.pulses_var, STEPPER_BG, STEPPER_FG)
+        step_buttons = tk.Frame(step, bg=STEPPER_BG)
+        step_buttons.pack(fill=X, pady=(6, 0))
+        self._flat_button(step_buttons, "绝对位置", self.send_absolute, 0, 0)
+        self._flat_button(step_buttons, "停止", self.send_stop, 0, 1)
+        self._flat_button(step_buttons, "读到位", self.read_arrived, 0, 2)
+        self._flat_button(step_buttons, "开启两端限位", self.enable_limits, 1, 0)
+        self._flat_button(step_buttons, "左有限位回零", lambda: self.home_limit(2), 1, 1)
+        self.bind("<Configure>", self._fit_status, add="+")
         self.draw()
 
-    def _field(self, parent, label: str, variable: tk.StringVar, column: int) -> None:
-        box = ttk.Frame(parent)
-        box.grid(row=0, column=column, padx=(0, 8), sticky="ew")
-        parent.columnconfigure(column, weight=1)
-        ttk.Label(box, text=label).pack(anchor="w")
-        ttk.Entry(box, textvariable=variable, width=12).pack(fill=X)
+    def _block(self, parent, title: str, bg: str, fg: str) -> tk.Frame:
+        block = tk.Frame(parent, bg=bg, padx=8, pady=8, highlightthickness=1, highlightbackground=fg)
+        tk.Label(block, text=title, bg=bg, fg=fg, font=(self.app.font[0], 11, "bold")).pack(anchor="w", pady=(0, 4))
+        return block
 
-    def _inline(self, parent, label: str, variable: tk.StringVar) -> None:
-        row = ttk.Frame(parent)
+    def _flat_button(self, parent, text: str, command, row: int, column: int) -> None:
+        button = ttk.Button(parent, text=text, command=command, bootstyle="secondary-outline")
+        button.grid(row=row, column=column, sticky="ew", padx=2, pady=2)
+        parent.columnconfigure(column, weight=1)
+
+    def _fit_hint(self, _event=None) -> None:
+        width = max(180, self.hint_label.master.winfo_width() - 20)
+        self.hint_label.configure(wraplength=width)
+
+    def _fit_status(self, _event=None) -> None:
+        width = max(240, self.winfo_width() - 24)
+        self.status_label.configure(wraplength=width)
+
+    def _field(self, parent, label: str, variable: tk.StringVar, column: int, bg: str, fg: str) -> None:
+        box = tk.Frame(parent, bg=bg)
+        box.grid(row=0, column=column, padx=(0, 6), sticky="ew")
+        parent.columnconfigure(column, weight=1)
+        tk.Label(box, text=label, bg=bg, fg=fg).pack(anchor="w")
+        ttk.Entry(box, textvariable=variable, width=8).pack(fill=X)
+
+    def _inline(self, parent, label: str, variable: tk.StringVar, bg: str, fg: str) -> None:
+        row = tk.Frame(parent, bg=bg)
         row.pack(fill=X, pady=1)
-        ttk.Label(row, text=label, width=10).pack(side=LEFT)
+        tk.Label(row, text=label, width=10, anchor="w", bg=bg, fg=fg).pack(side=LEFT)
         ttk.Entry(row, textvariable=variable, width=12).pack(side=LEFT, fill=X, expand=True)
 
     def remember_geometry(self) -> None:
@@ -277,17 +359,17 @@ class GimbalCard(ttk.Labelframe):
         if not self.app.armed.get():
             self.status.set("请先解锁")
             return
-        first = messagebox.askokcancel(
+        first = ConfirmDialog.ask(
+            self.app,
             "设置零位",
             f"只把 {NAMES[self.index]} 的当前位置写成中位。这是 SM2924BLMB 工作参考，尚未在 C002 上核实。",
-            parent=self.app,
         )
         if not first:
             return
-        second = messagebox.askokcancel(
+        second = ConfirmDialog.ask(
+            self.app,
             "再次确认",
             "将先把锁标志写 0，再向故障复位写 4。不会写地址 40，也不会带动其它台。",
-            parent=self.app,
         )
         if not second:
             return
@@ -303,7 +385,6 @@ class CalibrationDialog(ttk.Toplevel):
         self.app = app
         self.card = card
         self.title(f"{NAMES[card.index]} 标定")
-        self.geometry("460x520")
         cal = card.cal
         self.vars = {
             "pulses_per_rev": tk.StringVar(value=cal.pulses_per_rev),
@@ -323,30 +404,58 @@ class CalibrationDialog(ttk.Toplevel):
         ttk.Label(
             frame,
             text="空着的项保持未标定。这里没有导程、每毫米计数或 C002 寄存器的出厂数字。",
-            wraplength=420,
+            wraplength=480,
         ).pack(anchor="w", pady=(0, 8))
+        stepper = self._section(frame, "直线导轨 / 步进", STEPPER_BG, STEPPER_FG)
         for label, key in (
             ("步进每圈脉冲", "pulses_per_rev"),
             ("导程 mm/圈", "lead_mm"),
-            ("舵机站号，空则用 11–14", "servo_station"),
-            ("θ=0 时的计数", "zero_counts"),
+            ("实测 counts/mm", "counts_per_mm"),
+        ):
+            self._row(stepper, label, key, STEPPER_BG, STEPPER_FG)
+        ttk.Button(
+            stepper, text="填入每圈 51200 计数（只表示一圈，不换算毫米）", command=self.fill_51200, bootstyle="link"
+        ).pack(anchor="w")
+        servo = self._section(frame, "摇臂 / 舵机", SERVO_BG, SERVO_FG)
+        tk.Label(
+            servo,
+            text="站号留空则沿用本台 11–14。空着的寄存器不会被填上数字。",
+            bg=SERVO_BG,
+            fg=SERVO_FG,
+            wraplength=460,
+            justify="left",
+        ).pack(anchor="w", pady=(0, 4))
+        for label, key in (
+            ("舵机站号", "servo_station"),
+            ("θ0 计数", "zero_counts"),
             ("舵机每圈计数", "counts_per_rev"),
             ("目标位置寄存器", "target_reg"),
             ("扭矩寄存器", "torque_reg"),
             ("当前位置寄存器", "position_reg"),
-            ("实测 counts/mm", "counts_per_mm"),
             ("锁标志寄存器", "lock_reg"),
             ("故障复位寄存器", "fault_reset_reg"),
         ):
-            row = ttk.Frame(frame)
-            row.pack(fill=X, pady=2)
-            ttk.Label(row, text=label, width=18).pack(side=LEFT)
-            ttk.Entry(row, textvariable=self.vars[key]).pack(side=LEFT, fill=X, expand=True)
-        ttk.Button(frame, text="填入每圈 51200 计数（只表示一圈，不换算毫米）", command=self.fill_51200, bootstyle="link").pack(anchor="w")
-        ttk.Button(frame, text="填入官网 4096 步/圈（不能替代内存表）", command=self.fill_4096, bootstyle="link").pack(anchor="w")
-        ttk.Button(frame, text="载入 SM2924BLMB 工作参考表（待实机核对）", command=self.fill_reference, bootstyle="link").pack(anchor="w")
-        ttk.Label(frame, text=SM2924_REFERENCE["source"], wraplength=420).pack(anchor="w", pady=6)
+            self._row(servo, label, key, SERVO_BG, SERVO_FG)
+        ttk.Button(servo, text="填入官网 4096 步/圈（不能替代内存表）", command=self.fill_4096, bootstyle="link").pack(anchor="w")
+        ttk.Button(
+            servo, text="载入 SM2924BLMB 工作参考表（待实机核对）", command=self.fill_reference, bootstyle="link"
+        ).pack(anchor="w")
+        ttk.Label(frame, text=SM2924_REFERENCE["source"], wraplength=480).pack(anchor="w", pady=6)
         ttk.Button(frame, text="保存", command=self.save, bootstyle="success").pack(anchor="e", pady=8)
+        self.update_idletasks()
+        self.geometry(f"{max(540, self.winfo_reqwidth())}x{self.winfo_reqheight()}")
+
+    def _section(self, parent, title: str, bg: str, fg: str) -> tk.Frame:
+        block = tk.Frame(parent, bg=bg, padx=10, pady=8)
+        block.pack(fill=X, pady=4)
+        tk.Label(block, text=title, bg=bg, fg=fg, font=(self.app.font[0], 11, "bold")).pack(anchor="w", pady=(0, 4))
+        return block
+
+    def _row(self, parent, label: str, key: str, bg: str, fg: str) -> None:
+        row = tk.Frame(parent, bg=bg)
+        row.pack(fill=X, pady=2)
+        tk.Label(row, text=label, width=16, anchor="w", bg=bg, fg=fg).pack(side=LEFT)
+        ttk.Entry(row, textvariable=self.vars[key]).pack(side=LEFT, fill=X, expand=True)
 
     def fill_51200(self) -> None:
         self.vars["pulses_per_rev"].set("51200")
@@ -375,8 +484,8 @@ class CalibrationDialog(ttk.Toplevel):
 class GimbalApp(ttk.Window):
     def __init__(self) -> None:
         super().__init__(title="四台双轴云台", themename="bootstrap-dark")
-        self.geometry("1280x1040")
-        self.minsize(1100, 760)
+        self.geometry("1640x1120")
+        self.minsize(1280, 900)
         self.font = _font(self)
         self.option_add("*Font", self.font)
         self.config_data = load_config()
@@ -395,7 +504,7 @@ class GimbalApp(ttk.Window):
         ttk.Label(
             banner,
             text="PD57S1 为 RS485-PLC 零售版。左限位 0 mm 接 DIR，右限位 2000 mm 接 EN，低电平触发。COM 接 3.3–24 V 高电平，与开关高电平一致，不接 GND，电压未确认所以不写死 5 V。EN 不当到位输出。",
-            wraplength=1180,
+            wraplength=1500,
         ).pack(anchor="w")
 
         bar = ttk.Frame(self, padding=(12, 0, 12, 8))
@@ -412,8 +521,9 @@ class GimbalApp(ttk.Window):
         ttk.Label(bar, textvariable=self.conn_var).pack(side=RIGHT)
         self.refresh_ports()
 
-        log_frame = ttk.Labelframe(self, text=" JSON Lines ", padding=8)
-        log_frame.pack(side="bottom", fill=X, padx=12, pady=(0, 10))
+        self.log_frame = ttk.Labelframe(self, text=" JSON Lines ", padding=8)
+        self.log_frame.pack(side="bottom", fill=X, padx=12, pady=(0, 10))
+        log_frame = self.log_frame
         self.log = ScrolledText(log_frame, height=6, auto_hide=True)
         self.log.pack(fill=X)
         self._write_log(
@@ -421,17 +531,50 @@ class GimbalApp(ttk.Window):
             "新的 PD57S1 出厂是私有协议、地址 01H，要单机先切到 Modbus 再改址，然后才能并网。"
         )
 
-        grid = ttk.Frame(self, padding=(12, 0))
-        grid.pack(fill=BOTH, expand=True)
+        host = ttk.Frame(self)
+        host.pack(fill=BOTH, expand=True, padx=12, pady=(0, 4))
+        style_bg = ttk.Style().lookup("TFrame", "background") or "#222222"
+        self.card_canvas = tk.Canvas(host, highlightthickness=0, bd=0, bg=style_bg)
+        scroll = ttk.Scrollbar(host, orient="vertical", command=self.card_canvas.yview)
+        self.card_canvas.configure(yscrollcommand=scroll.set)
+        scroll.pack(side=RIGHT, fill="y")
+        self.card_canvas.pack(side=LEFT, fill=BOTH, expand=True)
+        grid = ttk.Frame(self.card_canvas)
+        self._card_window = self.card_canvas.create_window((0, 0), window=grid, anchor="nw")
+        grid.bind("<Configure>", self._sync_cards)
+        self.card_canvas.bind("<Configure>", self._sync_cards)
+        self.bind_all("<Button-4>", self._wheel_cards)
+        self.bind_all("<Button-5>", self._wheel_cards)
+        self.bind_all("<MouseWheel>", self._wheel_cards)
         self.cards: list[GimbalCard] = []
         for index in range(4):
             card = GimbalCard(grid, index, self.config.gimbals[index], self)
             card.grid(row=index // 2, column=index % 2, sticky="nsew", padx=6, pady=6)
             self.cards.append(card)
-        grid.columnconfigure(0, weight=1)
-        grid.columnconfigure(1, weight=1)
-        grid.rowconfigure(0, weight=1)
-        grid.rowconfigure(1, weight=1)
+        grid.columnconfigure(0, weight=1, uniform="gimbal")
+        grid.columnconfigure(1, weight=1, uniform="gimbal")
+
+    def _sync_cards(self, _event=None) -> None:
+        self.card_canvas.configure(scrollregion=self.card_canvas.bbox("all"))
+        width = self.card_canvas.winfo_width()
+        if width > 1:
+            self.card_canvas.itemconfigure(self._card_window, width=width)
+
+    def _wheel_cards(self, event) -> None:
+        widget = event.widget
+        if widget is None or widget.winfo_toplevel() is not self:
+            return
+        current = widget
+        while current is not None:
+            if current == self.log_frame:
+                return
+            current = getattr(current, "master", None)
+        delta = getattr(event, "delta", 0) or 0
+        number = getattr(event, "num", None)
+        if number == 4 or delta > 0:
+            self.card_canvas.yview_scroll(-3, "units")
+        elif number == 5 or delta < 0:
+            self.card_canvas.yview_scroll(3, "units")
 
     def refresh_ports(self) -> None:
         ports = list_serial_ports()
