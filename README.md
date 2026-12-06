@@ -37,7 +37,7 @@ g++ -std=c++17 -Wall -Wextra -I firmware/include \
   firmware/test/test_core.cpp \
   firmware/src/geometry.cpp \
   firmware/src/modbus_rtu.cpp firmware/src/json_mini.cpp \
-  firmware/src/host_cmd.cpp -lm -o /tmp/gimbal_core_test
+  firmware/src/host_cmd.cpp firmware/src/calib.cpp -lm -o /tmp/gimbal_core_test
 /tmp/gimbal_core_test
 ```
 
