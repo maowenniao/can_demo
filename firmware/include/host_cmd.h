@@ -33,6 +33,11 @@ struct GimbalSetup {
   bool counts_per_mm_set = false;
   double counts_per_mm = 0;
   bool clockwise_positive = true;
+  bool zero_set = false;
+  bool lock_reg_set = false;
+  uint16_t lock_reg = 0;
+  bool fault_reset_reg_set = false;
+  uint16_t fault_reset_reg = 0;
 };
 
 struct Runtime {
@@ -44,6 +49,12 @@ struct Runtime {
 struct Result {
   std::string json;
   std::vector<Action> actions;
+  bool clear_queue = false;
+  bool abort_calib = false;
+  bool start_calib = false;
+  int calib_gimbal = 0;
+  uint8_t calib_dir = 0;
+  uint16_t calib_speed = 0;
 };
 
 Result handle_line(Runtime& runtime, const std::string& line);

@@ -3,6 +3,7 @@
 
 #include <string>
 
+#include "calib.h"
 #include "geometry.h"
 #include "host_cmd.h"
 #include "modbus_rtu.h"
@@ -87,6 +88,55 @@ int main() {
       runtime, "{\"cmd\":\"servo\",\"gimbal\":1,\"op\":\"distance\",\"l_mm\":100,\"d_mm\":0}");
   expect(servo.actions.empty() && servo.json.find("uncalibrated") != std::string::npos, "no invented counts");
   expect(servo.json.find("\"station\":11") != std::string::npos, "G1 servo station is 11");
+  hostcmd::handle_line(runtime, "{\"cmd\":\"disarm\"}");
+  auto locked = hostcmd::handle_line(
+      runtime, "{\"cmd\":\"stepper\",\"gimbal\":1,\"op\":\"calibrate\",\"dir\":0,\"speed_rpm\":100}");
+  expect(locked.json.find("请先解锁") != std::string::npos && !locked.start_calib, "calibrate needs unlock");
+  hostcmd::handle_line(runtime, "{\"cmd\":\"arm\"}");
+  auto started = hostcmd::handle_line(
+      runtime, "{\"cmd\":\"stepper\",\"gimbal\":1,\"op\":\"calibrate\",\"dir\":0,\"speed_rpm\":100}");
+  expect(started.start_calib && started.calib_gimbal == 1 && started.actions.empty(), "calibrate starts one gimbal");
+  calib::Input input;
+  input.gimbal = 1;
+  input.stepper = 1;
+  input.servo = 11;
+  input.dir = 0;
+  input.speed_rpm = 100;
+  calib::Machine machine;
+  std::vector<uint8_t> stations;
+  auto remember = [&](const calib::Output& step) {
+    if (step.send) {
+      stations.push_back(step.station);
+      expect(step.station == 1 || step.station == 11, "only this gimbal");
+    }
+  };
+  calib::Output step = machine.start(input);
+  remember(step);
+  expect(step.frame.size() > 3 && step.frame[1] == 0x06 && step.frame[3] == 0xFA, "enable this stepper");
+  step = machine.on_reply({1, 0x06, 0, 0xFA, 0, 0, 0, 0});
+  remember(step);
+  expect(step.frame[3] == 0x99, "enable limits");
+  step = machine.on_reply({1, 0x06, 0, 0x99, 0, 1, 0, 0});
+  remember(step);
+  expect(step.frame[1] == 0x10 && step.frame[3] == 0x91 && step.frame[7] == 2, "left limited home only");
+  step = machine.on_reply({1, 0x10, 0, 0x91, 0, 4, 0, 0});
+  remember(step);
+  step = machine.on_reply({1, 0x04, 2, 0x00, 1, 0, 0});
+  remember(step);
+  expect(step.frame[3] == 0x96, "still polling home status");
+  step = machine.on_reply({1, 0x04, 2, 0x00, 2, 0, 0});
+  remember(step);
+  expect(step.frame[3] == 0x2D, "stall flag stands in for limit alarm");
+  step = machine.on_reply({1, 0x04, 2, 0x00, 0, 0, 0});
+  remember(step);
+  expect(step.frame[3] == 0x2C, "run status cross-check");
+  step = machine.on_reply({1, 0x04, 2, 0x00, 1, 0, 0});
+  remember(step);
+  expect(step.finished && !step.send && step.message.find("请先设置零位") != std::string::npos, "servo stays put");
+  for (uint8_t station : stations) {
+    expect(station != 2 && station != 3 && station != 4 && station != 12 && station != 13 && station != 14,
+           "other gimbals idle");
+  }
   auto retired = hostcmd::handle_line(runtime, "{\"cmd\":\"config\",\"target\":\"gimbal\",\"gimbal\":1,\"servo_station\":5}");
   expect(retired.actions.empty() && retired.json.find("bad_station") != std::string::npos, "stations 5-8 rejected");
   auto g4 = hostcmd::handle_line(runtime, "{\"cmd\":\"servo\",\"gimbal\":4,\"op\":\"read\",\"reg\":128,\"count\":1}");

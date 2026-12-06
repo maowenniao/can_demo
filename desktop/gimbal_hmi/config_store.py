@@ -13,7 +13,9 @@ SM2924_REFERENCE = {
     "torque_reg": "129",
     "speed_reg": "131",
     "position_reg": "257",
-    "source": "SM2924BLMB 磁编码 Modbus-RTU 内存表，工作参考，尚待 C002 实机核对",
+    "lock_reg": "133",
+    "fault_reset_reg": "134",
+    "source": "SM2924BLMB 工作参考，尚待 C002 实机核对。40134 锁标志=DEC 133，40135 故障复位=DEC 134。置中写 4，不是地址 40 写 128。",
 }
 
 
@@ -31,6 +33,9 @@ class GimbalCal:
     torque_reg: str = ""
     position_reg: str = ""
     counts_per_mm: str = ""
+    lock_reg: str = ""
+    fault_reset_reg: str = ""
+    zero_set: bool = False
     reference_filled: bool = False
 
 

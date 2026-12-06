@@ -5,6 +5,7 @@
 #include <vector>
 
 #include "board_config.h"
+#include "calib.h"
 #include "host_cmd.h"
 #include "json_mini.h"
 
@@ -65,11 +66,27 @@ static void poll_master() {
   }
   if (g_rx_open && static_cast<uint32_t>(millis() - g_rx_ms) >= BOARD_CMD_GAP_MS) {
     emit_hex_event("modbus_rx", g_rx.data(), g_rx.size());
+    if (calib::shared_machine().active()) {
+      const calib::Output step = calib::shared_machine().on_reply(g_rx);
+      if (!step.message.empty()) {
+        Serial.println(step.message.c_str());
+      }
+      if (step.send) {
+        g_queue.push_back(step.frame);
+      }
+    }
     finish_transaction();
     return;
   }
   if (!g_rx_open && static_cast<uint32_t>(millis() - g_tx_ms) >= BOARD_REPLY_TIMEOUT_MS) {
-    Serial.println("{\"evt\":\"err\",\"code\":\"modbus_timeout\",\"msg\":\"这一笔没有等到应答\"}");
+    if (calib::shared_machine().active()) {
+      const calib::Output step = calib::shared_machine().on_timeout();
+      if (!step.message.empty()) {
+        Serial.println(step.message.c_str());
+      }
+    } else {
+      Serial.println("{\"evt\":\"err\",\"code\":\"modbus_timeout\",\"msg\":\"这一笔没有等到应答\"}");
+    }
     finish_transaction();
   }
 }
@@ -90,6 +107,31 @@ void loop() {
       if (!g_line.empty()) {
         hostcmd::Result result = hostcmd::handle_line(g_runtime, g_line);
         Serial.println(result.json.c_str());
+        if (result.abort_calib) {
+          calib::shared_machine().abort();
+        }
+        if (result.clear_queue) {
+          g_queue.clear();
+        }
+        if (result.start_calib) {
+          calib::Input input;
+          input.gimbal = result.calib_gimbal;
+          const hostcmd::GimbalSetup& setup = g_runtime.gimbal[result.calib_gimbal - 1];
+          input.stepper = setup.stepper_station;
+          input.servo = static_cast<uint8_t>(setup.servo_station);
+          input.dir = result.calib_dir;
+          input.speed_rpm = result.calib_speed;
+          input.servo_zero_set = setup.zero_set;
+          input.target_reg_set = setup.target_reg_set;
+          input.target_reg = setup.target_reg;
+          const calib::Output step = calib::shared_machine().start(input);
+          if (step.send) {
+            g_queue.push_back(step.frame);
+          }
+          if (!step.message.empty()) {
+            Serial.println(step.message.c_str());
+          }
+        }
         for (const hostcmd::Action& action : result.actions) {
           if (action.type == hostcmd::kModbus && !action.bytes.empty()) {
             g_queue.push_back(action.bytes);

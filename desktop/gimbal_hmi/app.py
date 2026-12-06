@@ -92,6 +92,8 @@ class GimbalCard(ttk.Labelframe):
         limit_row.pack(fill=X, pady=2)
         ttk.Button(limit_row, text="开启两端限位", command=self.enable_limits, bootstyle="secondary-outline").pack(side=LEFT)
         ttk.Button(limit_row, text="左有限位回零", command=lambda: self.home_limit(2), bootstyle="secondary-outline").pack(side=LEFT, padx=6)
+        ttk.Button(limit_row, text="校准", command=self.calibrate_this, bootstyle="warning-outline").pack(side=LEFT)
+        ttk.Button(limit_row, text="设置零位", command=self.set_servo_zero, bootstyle="secondary-outline").pack(side=LEFT, padx=6)
         ttk.Button(buttons, text="标定", command=self.open_calibration, bootstyle="link").pack(side=RIGHT)
 
         ttk.Label(self, textvariable=self.status, wraplength=520, justify="left").pack(anchor="w", pady=(6, 0))
@@ -237,6 +239,63 @@ class GimbalCard(ttk.Labelframe):
     def open_calibration(self) -> None:
         CalibrationDialog(self.app, self)
 
+    def calibrate_this(self) -> None:
+        if self.app.link is None:
+            self.status.set("未连接。校准只准备这一台，其它台不动。")
+            return
+        if not self.app.armed.get():
+            self.status.set("请先解锁")
+            return
+        try:
+            direction = int(self.dir_var.get().split()[0])
+            speed = int(float(self.speed_var.get()))
+        except ValueError:
+            self.status.set("校准需要方向和回零速度。速度没有默认值。")
+            return
+        if speed < 1 or speed > 6000:
+            self.status.set("回零速度须为 1–6000 RPM。")
+            return
+        self.app.send_gimbal_config(self.index)
+        self.status.set(f"{NAMES[self.index]} 正在校准。只动这一台的步进和舵机。")
+        self.app.send(
+            {
+                "cmd": "stepper",
+                "gimbal": self.index + 1,
+                "op": "calibrate",
+                "dir": direction,
+                "speed_rpm": speed,
+            }
+        )
+
+    def set_servo_zero(self) -> None:
+        if not self.cal.lock_reg.strip() or not self.cal.fault_reset_reg.strip():
+            self.status.set("缺少锁标志或故障复位寄存器。请在标定里载入 SM2924BLMB 工作参考，不下发。")
+            return
+        if self.app.link is None:
+            self.status.set("未连接，零位不会写入。")
+            return
+        if not self.app.armed.get():
+            self.status.set("请先解锁")
+            return
+        first = messagebox.askokcancel(
+            "设置零位",
+            f"只把 {NAMES[self.index]} 的当前位置写成中位。这是 SM2924BLMB 工作参考，尚未在 C002 上核实。",
+            parent=self.app,
+        )
+        if not first:
+            return
+        second = messagebox.askokcancel(
+            "再次确认",
+            "将先把锁标志写 0，再向故障复位写 4。不会写地址 40，也不会带动其它台。",
+            parent=self.app,
+        )
+        if not second:
+            return
+        self.app.send_gimbal_config(self.index)
+        self.app.send({"cmd": "servo", "gimbal": self.index + 1, "op": "set_center"})
+        self.cal.zero_set = True
+        self.status.set(f"{NAMES[self.index]} 已请求把当前位置设为中位。")
+
 
 class CalibrationDialog(ttk.Toplevel):
     def __init__(self, app: "GimbalApp", card: GimbalCard) -> None:
@@ -256,6 +315,8 @@ class CalibrationDialog(ttk.Toplevel):
             "torque_reg": tk.StringVar(value=cal.torque_reg),
             "position_reg": tk.StringVar(value=cal.position_reg),
             "counts_per_mm": tk.StringVar(value=cal.counts_per_mm),
+            "lock_reg": tk.StringVar(value=cal.lock_reg),
+            "fault_reset_reg": tk.StringVar(value=cal.fault_reset_reg),
         }
         frame = ttk.Frame(self, padding=14)
         frame.pack(fill=BOTH, expand=True)
@@ -274,6 +335,8 @@ class CalibrationDialog(ttk.Toplevel):
             ("扭矩寄存器", "torque_reg"),
             ("当前位置寄存器", "position_reg"),
             ("实测 counts/mm", "counts_per_mm"),
+            ("锁标志寄存器", "lock_reg"),
+            ("故障复位寄存器", "fault_reset_reg"),
         ):
             row = ttk.Frame(frame)
             row.pack(fill=X, pady=2)
@@ -295,6 +358,8 @@ class CalibrationDialog(ttk.Toplevel):
         self.vars["target_reg"].set(SM2924_REFERENCE["target_reg"])
         self.vars["torque_reg"].set(SM2924_REFERENCE["torque_reg"])
         self.vars["position_reg"].set(SM2924_REFERENCE["position_reg"])
+        self.vars["lock_reg"].set(SM2924_REFERENCE["lock_reg"])
+        self.vars["fault_reset_reg"].set(SM2924_REFERENCE["fault_reset_reg"])
         self.card.cal.reference_filled = True
 
     def save(self) -> None:
@@ -378,6 +443,13 @@ class GimbalApp(ttk.Window):
         widget = getattr(self.log, "text", self.log)
         widget.insert(END, text + "\n")
         widget.see(END)
+        if "请先设置零位" in text or "只校准这一台" in text:
+            for index, name in enumerate(NAMES):
+                if f'"gimbal": {index + 1}' in text or f'"gimbal":{index + 1}' in text:
+                    if "请先设置零位" in text:
+                        self.cards[index].status.set(f"{name} 正在校准步进。舵机尚未设置零位，不回零。")
+                    else:
+                        self.cards[index].status.set(f"{name} 正在校准。其它台不动。")
 
     def on_line(self, text: str) -> None:
         if threading.current_thread() is threading.main_thread():
@@ -410,6 +482,9 @@ class GimbalApp(ttk.Window):
             "zero_counts": _blank_number(cal.zero_counts),
             "counts_per_rev": _blank_number(cal.counts_per_rev),
             "counts_per_mm": _blank_number(cal.counts_per_mm),
+            "lock_reg": _blank_number(cal.lock_reg),
+            "fault_reset_reg": _blank_number(cal.fault_reset_reg),
+            "servo_zero_set": cal.zero_set,
         }
         if self.link is not None:
             self.link.send(payload)

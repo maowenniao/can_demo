@@ -79,6 +79,7 @@ class SimLink:
         self.queue: queue.Queue[str] = queue.Queue()
         self.calibration: list[dict] = [{} for _ in range(4)]
         self.servo_station = (11, 12, 13, 14)
+        self.zero_set = [False, False, False, False]
 
     @property
     def connected(self) -> bool:
@@ -117,6 +118,25 @@ class SimLink:
     def _stepper(self, payload: dict) -> None:
         gimbal = int(payload.get("gimbal", 0))
         op = payload.get("op")
+        if op == "calibrate":
+            if not self.armed:
+                self._emit({"evt": "err", "code": "not_armed", "sim": True, "gimbal": gimbal, "msg": "请先解锁"})
+                return
+            servo_note = "请先设置零位" if not self.zero_set[gimbal - 1] else "同台舵机回零"
+            self._emit(
+                {
+                    "evt": "ack",
+                    "cmd": "stepper",
+                    "op": "calibrate",
+                    "ok": True,
+                    "sim": True,
+                    "gimbal": gimbal,
+                    "station": gimbal,
+                    "servo_moved": self.zero_set[gimbal - 1],
+                    "msg": f"只校准这一台。{servo_note}",
+                }
+            )
+            return
         if op in {"abs", "rel", "abs_mm", "abs_rev"} and payload.get("acc") == 0:
             self._emit({"evt": "err", "code": "bad_motion", "sim": True, "msg": "正常运行禁止加减速度 0"})
             return
@@ -156,6 +176,24 @@ class SimLink:
     def _servo(self, payload: dict) -> None:
         op = payload.get("op")
         gimbal = int(payload.get("gimbal", 0))
+        if op == "set_center":
+            if not self.armed:
+                self._emit({"evt": "err", "code": "not_armed", "sim": True, "gimbal": gimbal, "msg": "请先解锁"})
+                return
+            self.zero_set[gimbal - 1] = True
+            self._emit(
+                {
+                    "evt": "ack",
+                    "cmd": "servo",
+                    "op": "set_center",
+                    "ok": True,
+                    "sim": True,
+                    "gimbal": gimbal,
+                    "station": self.servo_station[gimbal - 1],
+                    "msg": "只写这一台的置中",
+                }
+            )
+            return
         if op == "distance":
             theta = theta_deg_from_gap(float(payload["l_mm"]), float(payload["d_mm"]))
         elif op == "angle":

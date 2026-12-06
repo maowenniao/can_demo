@@ -1,5 +1,6 @@
 #include "host_cmd.h"
 
+#include "calib.h"
 #include "geometry.h"
 #include "json_mini.h"
 #include "modbus_rtu.h"
@@ -118,9 +119,11 @@ Result handle_line(Runtime& runtime, const std::string& line) {
       }
     }
     runtime.armed = false;
+    result.abort_calib = true;
+    result.clear_queue = true;
     result.json =
         "{\"evt\":\"ack\",\"cmd\":\"estop\",\"ok\":true,\"armed\":false,\"note\":\"四台步进站号各发一次 "
-        "0xFC；舵机扭矩寄存器未配置的轴不写力矩\"}";
+        "0xFC；正在进行的单台校准会停掉\"}";
     return result;
   }
   if (cmd == "config") {
@@ -199,6 +202,21 @@ Result handle_line(Runtime& runtime, const std::string& line) {
       if (obj.boolean("clockwise_positive", cw)) {
         setup.clockwise_positive = cw;
       }
+      bool zero_set = false;
+      if (obj.boolean("servo_zero_set", zero_set)) {
+        setup.zero_set = zero_set;
+      }
+      if (!optional_u16(obj, "lock_reg", setup.lock_reg_set, setup.lock_reg) ||
+          !optional_u16(obj, "fault_reset_reg", setup.fault_reset_reg_set, setup.fault_reset_reg)) {
+        result.json = err("bad_reg", "寄存器地址必须是 0–65535");
+        return result;
+      }
+      if (obj.is_null("lock_reg")) {
+        setup.lock_reg_set = false;
+      }
+      if (obj.is_null("fault_reset_reg")) {
+        setup.fault_reset_reg_set = false;
+      }
     }
     result.json = "{\"evt\":\"ack\",\"cmd\":\"config\",\"ok\":true}";
     return result;
@@ -228,6 +246,34 @@ Result handle_line(Runtime& runtime, const std::string& line) {
       motion = en == 0;
     } else if (op == "stop") {
       frame = modbus::write_single(station, 0x00FC, 0x0001, kCrc);
+      if (calib::shared_machine().active() && calib::shared_machine().gimbal() == index + 1) {
+        result.abort_calib = true;
+        result.clear_queue = true;
+      }
+    } else if (op == "calibrate") {
+      if (!runtime.armed) {
+        result.json = err("not_armed", "请先解锁");
+        return result;
+      }
+      if (calib::shared_machine().active() && calib::shared_machine().gimbal() != index + 1) {
+        result.json = err("calib_busy", "另一台正在校准，这一笔不会带动它");
+        return result;
+      }
+      double dir = 0;
+      double speed = 0;
+      if (!obj.number("dir", dir) || !obj.number("speed_rpm", speed) || (dir != 0 && dir != 1) ||
+          speed < 1 || speed > 6000) {
+        result.json = err("bad_calib", "校准需要方向，以及 1–6000 RPM 的回零速度");
+        return result;
+      }
+      result.start_calib = true;
+      result.calib_gimbal = index + 1;
+      result.calib_dir = static_cast<uint8_t>(dir);
+      result.calib_speed = static_cast<uint16_t>(speed);
+      result.json = std::string("{\"evt\":\"ack\",\"cmd\":\"stepper\",\"op\":\"calibrate\",\"ok\":true,\"gimbal\":") +
+                    std::to_string(index + 1) + ",\"station\":" + std::to_string(station) +
+                    ",\"msg\":\"只校准这一台。近端是左有限位回零\"}";
+      return result;
     } else if (op == "save") {
       frame = modbus::write_single(station, 0x0004, 0x0001, kCrc);
     } else if (op == "read_pos") {
@@ -460,6 +506,23 @@ Result handle_line(Runtime& runtime, const std::string& line) {
       return result;
     }
 
+    if (op == "set_center") {
+      if (!runtime.armed) {
+        result.json = err("not_armed", "请先解锁");
+        return result;
+      }
+      if (!setup.lock_reg_set || !setup.fault_reset_reg_set) {
+        result.json = err("uncalibrated", "缺少锁标志或故障复位寄存器。请载入 SM2924BLMB 工作参考，不要编造地址");
+        return result;
+      }
+      result.actions.push_back(modbus_action(
+          index + 1, station, modbus::write_single(station, setup.lock_reg, 0, kCrc)));
+      result.actions.push_back(modbus_action(
+          index + 1, station, modbus::write_single(station, setup.fault_reset_reg, 4, kCrc)));
+      setup.zero_set = true;
+      result.json = ack_adu("servo", index + 1, station, "set_center", result.actions.back().bytes);
+      return result;
+    }
     if (op == "read") {
       double reg = 0;
       double count = 1;

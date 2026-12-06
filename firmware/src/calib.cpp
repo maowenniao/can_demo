@@ -1,0 +1,183 @@
+#include "calib.h"
+
+#include "modbus_rtu.h"
+
+namespace calib {
+namespace {
+
+constexpr modbus::CrcOrder kCrc = modbus::kCrcLowFirst;
+constexpr int kEnable = 1;
+constexpr int kLimits = 2;
+constexpr int kHome = 3;
+constexpr int kReadHome = 4;
+constexpr int kReadStall = 5;
+constexpr int kReadRun = 6;
+constexpr int kBackoff = 7;
+
+// 每次退让 1 个计数，不是毫米。200 次是主站放弃上限，不是手册行程。
+constexpr int kBackoffGiveUp = 200;
+
+std::vector<uint8_t> home_left(uint8_t station, uint8_t dir, uint16_t speed) {
+  const uint32_t rpm = speed;
+  const uint8_t data[8] = {
+      2,
+      dir,
+      static_cast<uint8_t>((rpm >> 24) & 0xFF),
+      static_cast<uint8_t>((rpm >> 16) & 0xFF),
+      static_cast<uint8_t>((rpm >> 8) & 0xFF),
+      static_cast<uint8_t>(rpm & 0xFF),
+      0,
+      0,
+  };
+  return modbus::write_multiple(station, 0x0091, data, 8, kCrc);
+}
+
+std::vector<uint8_t> backoff(uint8_t station, uint8_t away_dir, uint16_t speed) {
+  const uint8_t data[8] = {
+      away_dir,
+      1,
+      static_cast<uint8_t>((speed >> 8) & 0xFF),
+      static_cast<uint8_t>(speed & 0xFF),
+      0,
+      0,
+      0,
+      1,
+  };
+  return modbus::write_multiple(station, 0x00F3, data, 8, kCrc);
+}
+
+}  // namespace
+
+Machine& shared_machine() {
+  static Machine machine;
+  return machine;
+}
+
+void Machine::abort() {
+  active_ = false;
+  phase_ = 0;
+  backoff_steps_ = 0;
+}
+
+Output Machine::finish(const std::string& message) {
+  Output out;
+  out.finished = true;
+  out.message = message;
+  abort();
+  return out;
+}
+
+Output Machine::send_frame(uint8_t station, const std::vector<uint8_t>& frame, int phase) {
+  Output out;
+  out.send = true;
+  out.station = station;
+  out.frame = frame;
+  phase_ = phase;
+  return out;
+}
+
+bool Machine::read_status_byte(const std::vector<uint8_t>& frame, uint8_t& status) const {
+  if (frame.size() < 7 || frame[1] != 0x04 || frame[2] < 2) {
+    return false;
+  }
+  status = frame[4];
+  return true;
+}
+
+Output Machine::start(const Input& input) {
+  abort();
+  if (input.gimbal < 1 || input.gimbal > 4 || input.stepper < 1 || input.servo < 1) {
+    return finish("校准站号无效");
+  }
+  input_ = input;
+  active_ = true;
+  backoff_steps_ = 0;
+  return send_frame(input.stepper, modbus::write_single(input.stepper, 0x00FA, 0x0000, kCrc), kEnable);
+}
+
+Output Machine::on_timeout() {
+  if (!active_) {
+    return Output();
+  }
+  const int gimbal = input_.gimbal;
+  Output out = finish("这一台校准没有等到应答");
+  out.message = std::string("{\"evt\":\"calib\",\"gimbal\":") + std::to_string(gimbal) +
+                ",\"ok\":false,\"msg\":\"这一台校准没有等到应答\"}";
+  return out;
+}
+
+Output Machine::on_reply(const std::vector<uint8_t>& frame) {
+  if (!active_) {
+    return Output();
+  }
+  const uint8_t stepper = input_.stepper;
+  if (phase_ == kEnable) {
+    return send_frame(stepper, modbus::write_single(stepper, 0x0099, 0x0001, kCrc), kLimits);
+  }
+  if (phase_ == kLimits) {
+    return send_frame(stepper, home_left(stepper, input_.dir, input_.speed_rpm), kHome);
+  }
+  if (phase_ == kHome) {
+    return send_frame(stepper, modbus::read_input(stepper, 0x0096, 1, kCrc), kReadHome);
+  }
+  if (phase_ == kReadHome) {
+    uint8_t status = 0xFF;
+    if (!read_status_byte(frame, status) || status == 0 || status == 1) {
+      return send_frame(stepper, modbus::read_input(stepper, 0x0096, 1, kCrc), kReadHome);
+    }
+    if (status == 3) {
+      return finish(std::string("{\"evt\":\"calib\",\"gimbal\":") + std::to_string(input_.gimbal) +
+                    ",\"ok\":false,\"msg\":\"回零状态 0x96 为 3，未找到零点。手册没有单独的限位输入寄存器\"}");
+    }
+    if (status != 2) {
+      return send_frame(stepper, modbus::read_input(stepper, 0x0096, 1, kCrc), kReadHome);
+    }
+    return send_frame(stepper, modbus::read_input(stepper, 0x002D, 1, kCrc), kReadStall);
+  }
+  if (phase_ == kReadStall) {
+    uint8_t status = 0;
+    if (!read_status_byte(frame, status)) {
+      return send_frame(stepper, modbus::read_input(stepper, 0x002D, 1, kCrc), kReadStall);
+    }
+    if (status == 1) {
+      if (backoff_steps_ >= kBackoffGiveUp) {
+        return finish(std::string("{\"evt\":\"calib\",\"gimbal\":") + std::to_string(input_.gimbal) +
+                      ",\"ok\":false,\"msg\":\"堵转标志 0x2D 仍为 1。退让已达主站上限，没有改 counts_per_mm\"}");
+      }
+      ++backoff_steps_;
+      return send_frame(stepper, backoff(stepper, static_cast<uint8_t>(input_.dir ^ 1), input_.speed_rpm),
+                        kBackoff);
+    }
+    return send_frame(stepper, modbus::read_input(stepper, 0x002C, 1, kCrc), kReadRun);
+  }
+  if (phase_ == kBackoff) {
+    return send_frame(stepper, modbus::read_input(stepper, 0x002D, 1, kCrc), kReadStall);
+  }
+  if (phase_ == kReadRun) {
+    uint8_t status = 0;
+    if (read_status_byte(frame, status) && status == 4) {
+      if (backoff_steps_ >= kBackoffGiveUp) {
+        return finish(std::string("{\"evt\":\"calib\",\"gimbal\":") + std::to_string(input_.gimbal) +
+                      ",\"ok\":false,\"msg\":\"运行状态 0x2C 仍为堵转。退让已达主站上限\"}");
+      }
+      ++backoff_steps_;
+      return send_frame(stepper, backoff(stepper, static_cast<uint8_t>(input_.dir ^ 1), input_.speed_rpm),
+                        kBackoff);
+    }
+    if (!input_.servo_zero_set || !input_.target_reg_set || input_.servo < 1) {
+      return finish(std::string("{\"evt\":\"calib\",\"gimbal\":") + std::to_string(input_.gimbal) +
+                    ",\"ok\":true,\"servo_moved\":false,\"msg\":\"步进校准结束。请先设置零位，舵机未回零\"}");
+    }
+    auto center = modbus::write_single(input_.servo, input_.target_reg, 2048, kCrc);
+    Output out = send_frame(input_.servo, center, 0);
+    out.finished = true;
+    out.message = std::string("{\"evt\":\"calib\",\"gimbal\":") + std::to_string(input_.gimbal) +
+                  ",\"ok\":true,\"servo_moved\":true,\"station\":" + std::to_string(input_.servo) +
+                  ",\"msg\":\"同台舵机回到工作参考表所述中位 2048。尚未在 C002 核实\"}";
+    active_ = false;
+    return out;
+  }
+  return finish("{\"evt\":\"calib\",\"ok\":false,\"msg\":\"校准状态中断\"}");
+}
+
+}  // namespace calib
