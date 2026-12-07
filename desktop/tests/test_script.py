@@ -77,9 +77,39 @@ def test_refuse_rail_without_ratio_or_with_unmapped_speed():
     script = parse_script("gscr 1\nMOVE G1 rail=10\n")
     reason = preflight(script, _facts(counts_per_mm=None), connected=True, armed=True)
     assert reason is not None and "counts_per_mm" in reason
-    mapped = parse_script("gscr 1\nset rail_speed 5\nMOVE G1 rail=10\n")
-    reason = preflight(mapped, _facts(), connected=True, armed=True)
-    assert reason is not None and "mm/s" in reason
+
+
+def test_lead_75_converts_speed_and_accepts_rail_move():
+    from fractions import Fraction
+
+    from gimbal_hmi.rail import HANDBOOK_COUNTS_PER_REV, LEAD_MM_PER_REV, counts_per_mm, rpm_from_mm_s
+
+    assert LEAD_MM_PER_REV == 75
+    assert HANDBOOK_COUNTS_PER_REV == 51200
+    ratio = counts_per_mm(51200, 75)
+    assert Fraction(51200, 75) == Fraction(2048, 3)
+    assert ratio == 51200 / 75
+    assert rpm_from_mm_s(10) == 8
+    from gimbal_hmi.rail import bus_rpm
+
+    converted = rpm_from_mm_s(10, counts_per_mm_value=ratio, counts_per_rev=51200)
+    assert abs(converted - 8) < 1e-9
+    assert bus_rpm(converted) == 8
+    script = parse_script("gscr 1\nset rail_speed 10\nHOME G1\nMOVE G1 rail=100\n")
+    facts = _facts(counts_per_mm=ratio, pulses_per_rev=51200, rail_homed=False, speed_rpm=100, accel=20)
+    assert preflight(script, facts, connected=True, armed=True) is None
+    player = Player()
+    assert player.begin(script, facts, connected=True, armed=True, loops=1)
+    sent = []
+    for _ in range(8):
+        sent.extend(player.pump(0))
+        if any(item.get("op") == "abs_mm" for item in sent):
+            break
+    move = next(item for item in sent if item.get("op") == "abs_mm")
+    assert move["gimbal"] == 1
+    assert move["mm"] == 100
+    assert move["speed_rpm"] == 8
+    assert all(item.get("gimbal") == 1 for item in sent)
 
 
 def test_refuse_servo_without_zero():

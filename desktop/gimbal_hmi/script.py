@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
 from gimbal_hmi.geometry import theta_to_counts
+from gimbal_hmi.rail import bus_rpm, rpm_from_mm_s
 
 # 主站放弃等待的上限，不是手册里的到位时间。
 HOST_IDLE_TIMEOUT_MS = 10_000
@@ -59,6 +60,7 @@ class Script:
 @dataclass
 class GimbalFacts:
     counts_per_mm: float | None = None
+    pulses_per_rev: float | None = None
     zero_set: bool = False
     zero_counts: float | None = None
     counts_per_rev: float | None = None
@@ -185,8 +187,9 @@ def preflight(script: Script, facts: list[GimbalFacts], *, connected: bool, arme
                     if facts[index].counts_per_mm is None or facts[index].counts_per_mm <= 0:
                         return "导程/counts_per_mm 未标定"
                     if script.rail_speed is not None:
-                        return "rail_speed 以 mm/s 保存。没有 mm/s 到 RPM 的换算，拒绝毫米运动"
-                    reason = _need_speed(facts[index], index)
+                        reason = _need_rail_rpm(script.rail_speed, facts[index], index)
+                    else:
+                        reason = _need_speed(facts[index], index)
                     if reason:
                         return reason
                     if facts[index].accel is None or not 1 <= facts[index].accel <= 200:
@@ -204,6 +207,29 @@ def _need_speed(facts: GimbalFacts, index: int) -> str | None:
     if facts.speed_rpm is None or not 0 <= facts.speed_rpm <= 6000:
         return f"{_name(index)} 的速度 RPM 未填写。不把 mm/s 猜成转速"
     return None
+
+
+def _need_rail_rpm(mm_per_s: float, facts: GimbalFacts, index: int) -> str | None:
+    exact = rpm_from_mm_s(
+        mm_per_s,
+        counts_per_mm_value=facts.counts_per_mm,
+        counts_per_rev=facts.pulses_per_rev,
+    )
+    sped = bus_rpm(exact)
+    if not 0 <= sped <= 6000:
+        return f"{_name(index)} 由 mm/s 换算的转速 {sped} 超出 0–6000 RPM"
+    return None
+
+
+def rail_move_rpm(script: Script, facts: GimbalFacts) -> int:
+    if script.rail_speed is None:
+        return int(round(facts.speed_rpm or 0))
+    exact = rpm_from_mm_s(
+        script.rail_speed,
+        counts_per_mm_value=facts.counts_per_mm,
+        counts_per_rev=facts.pulses_per_rev,
+    )
+    return bus_rpm(exact)
 
 
 def _need_servo(facts: GimbalFacts, index: int) -> str | None:
@@ -570,7 +596,7 @@ class Player:
                             "op": "abs_mm",
                             "dir": facts.direction,
                             "acc": int(facts.accel or 0),
-                            "speed_rpm": int(facts.speed_rpm or 0),
+                            "speed_rpm": rail_move_rpm(self._script, facts),
                             "mm": instr.rail,
                         }
                     )

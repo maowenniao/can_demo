@@ -24,8 +24,8 @@ class GimbalCal:
     arm_length_mm: str = ""
     gap_mm: str = ""
     theta_deg: str = ""
-    pulses_per_rev: str = ""
-    lead_mm: str = ""
+    pulses_per_rev: str = "51200"
+    lead_mm: str = "75"
     servo_station: str = ""
     zero_counts: str = ""
     counts_per_rev: str = ""
@@ -56,15 +56,41 @@ def config_path() -> Path:
     return Path.home() / ".config" / "dual-axis-gimbal" / "hmi.json"
 
 
+def ensure_rail_defaults(cal: GimbalCal) -> None:
+    """空的导程和每圈脉冲用已确认的 75 mm/圈与手册 51200。counts/mm 空着时按两者相除。
+
+    操作者已经写下的 counts/mm 保留，不在这里覆盖。
+    """
+    from gimbal_hmi.rail import LEAD_MM_PER_REV, HANDBOOK_COUNTS_PER_REV, format_counts_per_mm
+
+    if not cal.lead_mm.strip():
+        cal.lead_mm = str(LEAD_MM_PER_REV)
+    if not cal.pulses_per_rev.strip():
+        cal.pulses_per_rev = str(HANDBOOK_COUNTS_PER_REV)
+    if cal.counts_per_mm.strip():
+        return
+    try:
+        pulses = float(cal.pulses_per_rev)
+        lead = float(cal.lead_mm)
+    except ValueError:
+        return
+    if pulses <= 0 or lead <= 0:
+        return
+    cal.counts_per_mm = format_counts_per_mm(pulses, lead)
+
+
 def load_config() -> AppConfig:
     path = config_path()
     if not path.exists():
-        return AppConfig()
+        config = AppConfig()
+        for cal in config.gimbals:
+            ensure_rail_defaults(cal)
+        return config
     raw = json.loads(path.read_text(encoding="utf-8"))
     gimbals = [GimbalCal(**item) for item in raw.get("gimbals", [])]
     while len(gimbals) < 4:
         gimbals.append(GimbalCal())
-    return AppConfig(
+    config = AppConfig(
         crc_high_first=bool(raw.get("crc_high_first", False)),
         use_sm2924_reference=bool(raw.get("use_sm2924_reference", False)),
         servo_baud=str(raw.get("servo_baud", "115200")),
@@ -72,6 +98,9 @@ def load_config() -> AppConfig:
         com_voltage_note=str(raw.get("com_voltage_note", "")),
         gimbals=gimbals[:4],
     )
+    for cal in config.gimbals:
+        ensure_rail_defaults(cal)
+    return config
 
 
 def save_config(config: AppConfig) -> None:

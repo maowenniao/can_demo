@@ -17,6 +17,7 @@ from ttkbootstrap.widgets.scrolled import ScrolledText
 from gimbal_hmi.config_store import SM2924_REFERENCE, AppConfig, GimbalCal, load_config, save_config
 from gimbal_hmi.geometry import gap_mm_from_theta, theta_deg_from_gap
 from gimbal_hmi.link import SerialLink, SimLink, list_serial_ports
+from gimbal_hmi.rail import format_counts_per_mm
 from gimbal_hmi.script import GimbalFacts, Player, Recorder, ScriptError, format_number, parse_script
 
 NAMES = ("G1", "G2", "G3", "G4")
@@ -24,7 +25,11 @@ STEPPER_BG = "#1d4e89"
 STEPPER_FG = "#e7f1ff"
 SERVO_BG = "#e09a2b"
 SERVO_FG = "#2b1d08"
-PULSE_HINT = "绝对位置按计数。51200 计数 = 一圈，不换算毫米。\n加减速度必须是 1–200。"
+PULSE_HINT = (
+    "绝对位置按计数。51200 计数 = 一圈。\n"
+    "导程 75 mm/圈，减速比按 1:1（若有减速需改）。\n"
+    "加减速度必须是 1–200。"
+)
 
 
 def _font(root: tk.Misc) -> tuple[str, int]:
@@ -79,6 +84,31 @@ def _blank_number(text: str):
     if stripped == "":
         return None
     return float(stripped) if any(ch in stripped for ch in ".eE") and not stripped.lower().startswith("0x") else int(stripped, 0)
+
+
+def recompute_counts_per_mm(old_pulses: str, old_lead: str, new_pulses: str, new_lead: str, typed: str) -> str | None:
+    """导程或每圈脉冲变了，并且 counts/mm 仍是由这两项算出的，就按新值重算。手填的实测值留下。"""
+
+    def computed(pulses: str, lead: str) -> float | None:
+        try:
+            pulse_value = float(pulses)
+            lead_value = float(lead)
+        except ValueError:
+            return None
+        if pulse_value <= 0 or lead_value <= 0:
+            return None
+        return pulse_value / lead_value
+
+    new_value = computed(new_pulses, new_lead)
+    if new_value is None:
+        return None
+    old_value = computed(old_pulses, old_lead)
+    typed_value = _blank_number(typed)
+    if typed_value is None or (old_value is not None and abs(float(typed_value) - old_value) < 1e-6):
+        return format_counts_per_mm(float(new_pulses), float(new_lead))
+    if abs(float(typed_value) - new_value) < 1e-6:
+        return format_counts_per_mm(float(new_pulses), float(new_lead))
+    return None
 
 
 class GimbalCard(ttk.Labelframe):
@@ -153,6 +183,18 @@ class GimbalCard(ttk.Labelframe):
             wraplength=300,
         )
         self.hint_label.pack(anchor="w", fill=X)
+        self.rail_var = tk.StringVar()
+        self.refresh_rail_label()
+        self.rail_label = tk.Label(
+            step,
+            textvariable=self.rail_var,
+            justify="left",
+            anchor="w",
+            bg=STEPPER_BG,
+            fg=STEPPER_FG,
+            wraplength=300,
+        )
+        self.rail_label.pack(anchor="w", fill=X, pady=(2, 0))
         step.bind("<Configure>", self._fit_hint, add="+")
         dir_row = tk.Frame(step, bg=STEPPER_BG)
         dir_row.pack(fill=X, pady=2)
@@ -184,9 +226,17 @@ class GimbalCard(ttk.Labelframe):
         parent.columnconfigure(column, weight=1)
         self.motion_buttons.append(button)
 
+    def refresh_rail_label(self) -> None:
+        self.rail_var.set(
+            f"导程 {self.cal.lead_mm} mm/圈。每圈 {self.cal.pulses_per_rev} 计数。"
+            f"counts/mm = {self.cal.counts_per_mm}。减速比按 1:1。"
+        )
+
     def _fit_hint(self, _event=None) -> None:
         width = max(180, self.hint_label.master.winfo_width() - 20)
         self.hint_label.configure(wraplength=width)
+        if hasattr(self, "rail_label"):
+            self.rail_label.configure(wraplength=width)
 
     def _fit_status(self, _event=None) -> None:
         width = max(240, self.winfo_width() - 24)
@@ -439,18 +489,21 @@ class CalibrationDialog(ttk.Toplevel):
         frame.pack(fill=BOTH, expand=True)
         ttk.Label(
             frame,
-            text="空着的项保持未标定。这里没有导程、每毫米计数或 C002 寄存器的出厂数字。",
+            text="空着的项保持未标定。导程 75 mm/圈已确认，减速比按 1:1，若有减速需改。C002 寄存器仍然没有出厂数字。",
             wraplength=480,
         ).pack(anchor="w", pady=(0, 8))
         stepper = self._section(frame, "直线导轨 / 步进", STEPPER_BG, STEPPER_FG)
         for label, key in (
             ("步进每圈脉冲", "pulses_per_rev"),
             ("导程 mm/圈", "lead_mm"),
-            ("实测 counts/mm", "counts_per_mm"),
+            ("counts/mm", "counts_per_mm"),
         ):
             self._row(stepper, label, key, STEPPER_BG, STEPPER_FG)
         ttk.Button(
-            stepper, text="填入每圈 51200 计数（只表示一圈，不换算毫米）", command=self.fill_51200, bootstyle="link"
+            stepper,
+            text="填入每圈 51200 计数（手册值，再按导程算 counts/mm）",
+            command=self.fill_51200,
+            bootstyle="link",
         ).pack(anchor="w")
         servo = self._section(frame, "摇臂 / 舵机", SERVO_BG, SERVO_FG)
         tk.Label(
@@ -495,6 +548,15 @@ class CalibrationDialog(ttk.Toplevel):
 
     def fill_51200(self) -> None:
         self.vars["pulses_per_rev"].set("51200")
+        refreshed = recompute_counts_per_mm(
+            self.card.cal.pulses_per_rev,
+            self.card.cal.lead_mm,
+            self.vars["pulses_per_rev"].get(),
+            self.vars["lead_mm"].get(),
+            self.vars["counts_per_mm"].get(),
+        )
+        if refreshed is not None:
+            self.vars["counts_per_mm"].set(refreshed)
 
     def fill_4096(self) -> None:
         self.vars["counts_per_rev"].set("4096")
@@ -508,8 +570,18 @@ class CalibrationDialog(ttk.Toplevel):
         self.card.cal.reference_filled = True
 
     def save(self) -> None:
+        refreshed = recompute_counts_per_mm(
+            self.card.cal.pulses_per_rev,
+            self.card.cal.lead_mm,
+            self.vars["pulses_per_rev"].get(),
+            self.vars["lead_mm"].get(),
+            self.vars["counts_per_mm"].get(),
+        )
+        if refreshed is not None:
+            self.vars["counts_per_mm"].set(refreshed)
         for key, variable in self.vars.items():
             setattr(self.card.cal, key, variable.get().strip())
+        self.card.refresh_rail_label()
         self.card.remember_geometry()
         save_config(self.app.config)
         self.app.send_gimbal_config(self.card.index)
@@ -819,6 +891,7 @@ class GimbalApp(ttk.Window):
 
         return GimbalFacts(
             counts_per_mm=number(card.cal.counts_per_mm),
+            pulses_per_rev=number(card.cal.pulses_per_rev),
             zero_set=bool(card.cal.zero_set),
             zero_counts=number(card.cal.zero_counts),
             counts_per_rev=number(card.cal.counts_per_rev),
