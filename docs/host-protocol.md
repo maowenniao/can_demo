@@ -20,6 +20,8 @@
 {"cmd":"stepper","gimbal":1,"op":"save"}
 {"cmd":"servo","gimbal":1,"op":"distance","l_mm":100,"d_mm":50}
 {"cmd":"servo","gimbal":1,"op":"read","reg":128,"count":1}
+{"cmd":"scan"}
+{"cmd":"config","target":"gimbal","gimbal":1,"position_reg":257}
 ```
 
 `gimbal` 为 1–4。步进站号是 1–4，舵机站号是 11–14。舵机站号 5–8 已废，固件会拒绝。`dir` 为 0 正转、1 反转。正常运行的加减速度是 1–200，0 会被拒绝。速度 0–6000 RPM。`pulses` 是计数，51200 等于一圈。`abs_mm` 在 `counts_per_mm` 未配置时拒绝。`home_limit` 的 `kind` 只能是 2（左有限位）或 3（右有限位）。`limits` 的 `enabled` 为 1 时帧是 `01 06 00 99 00 01 98 25`。到位读 `read_arrived`，寄存器 `0x30`。
@@ -27,6 +29,14 @@
 `set_addr` 和运动、使能、力矩都不能使用站号 0。
 
 运动类指令，包括步进绝对/相对位置、回零，以及舵机写位置，在 `arm` 之前会被拒绝。`stop`、`read_pos`、急停，以及扭矩寄存器写 0，不要求武装。
+
+`scan` 只做只读探测，不发写指令，也不使用广播地址 0。步进站 1–4 用功能码 0x04 读 `0x2F`（使能状态，和 `read_enable` 相同，手册记载见 `docs/calibration.md`）。舵机站用功能码 0x03 读该台 `config` 里已经写入的 `position_reg`（当前位置）。这个地址没配置时不探测该舵机，应答里把它标成 `unconfigured`。每站最多发送 2 次，两次都超时记为离线。帧与帧之间仍至少 2 ms，单次等待上限仍是 100 ms。正在校准时拒绝开始扫描。
+
+平台按一对站号判断：G1=1+11，G2=2+12，G3=3+13，G4=4+14。两台都应答为 `online`，都不应答为 `absent`（未接入，不是故障），只有一台应答为 `fault`。未接入和异常的平台拒绝运动、校准、设置零位和轮询，错误码是 `platform_offline` 或 `platform_fault`。尚未扫描过的站保持 `unknown`，不按故障处理。运行中某一笔超时或 CRC 失败，会把该站改成离线并再报一次 `devices`。
+
+急停仍向当前在线的步进发 `0xFC`。已经确认未接入的步进不进入队列，避免无应答把总线堵住。异常平台上仍然应答的那台步进会收到急停。
+
+解锁之后，运动和轮询也只发往在线平台。
 
 距离模式由固件再算一遍 `θ = arcsin(1 − d/l)`。目标寄存器、零点计数或每圈计数缺任何一项时，应答里带角度，`counts` 为 null，不写 Modbus。
 
@@ -38,7 +48,13 @@
 {"evt":"ack","cmd":"servo","ok":false,"station":11,"theta_deg":30,"counts":null,"code":"uncalibrated"}
 {"evt":"modbus_rx","hex":"..."}
 {"evt":"err","code":"modbus_timeout","msg":"这一笔没有等到应答"}
+{"evt":"ack","cmd":"scan","ok":true}
+{"evt":"devices","online":[1,11,3,13],"offline":[2,12,4,14],"unconfigured":[],"platforms":[{"gimbal":1,"state":"online","stepper":1,"servo":11},{"gimbal":2,"state":"absent","stepper":2,"servo":12},{"gimbal":3,"state":"online","stepper":3,"servo":13},{"gimbal":4,"state":"absent","stepper":4,"servo":14}],"probe":{"stepper_fc":4,"stepper_reg":47,"servo_fc":3,"attempts":2}}
+{"evt":"err","ok":false,"code":"platform_offline","msg":"G2 未接入，不下发运动、校准或设置零位"}
+{"evt":"err","ok":false,"code":"platform_fault","msg":"G3 只有一台设备应答，接线或站号异常，已锁定"}
 ```
+
+`devices.stations` 里每个站还有 `role`（`stepper` 或 `servo`）、`gimbal` 和 `state`（`online`、`offline`、`unknown`、`unconfigured`）。舵机项带 `reg`，未配置时为 null。`probe.stepper_reg` 的 47 就是 `0x2F`。
 
 `adu` 是已经带 CRC 的 Modbus 帧。步进绝对位置是功能码 0x10、寄存器 0x00F2。立即停止是功能码 0x06、寄存器 0x00FC、数据 0x0001。使能是寄存器 0x00FA，数据 0 为使能。读位置是功能码 0x04、寄存器 0x002A、数量 2。舵机读是功能码 0x03。
 

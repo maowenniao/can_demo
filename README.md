@@ -50,6 +50,8 @@ python -m gimbal_hmi
 
 没有控制器时点「仿真」，或者什么都不连，直接在卡片里算角度。未连接时下发只留在日志里。同一窗口里有「脚本」页，用来打开、保存和回放 `.gscr`。固件不解释脚本。格式见 `docs/script.md`。
 
+顶栏「已连接设备」列出步进站 1–4（蓝色）和舵机站 11–14（橙色）。点「刷新设备」做一次只读扫描。两台都应答是在线，都不应答是未接入，只有一台应答是异常并锁住该平台。仿真连接后可以勾选哪几台在线。协议见 `docs/host-protocol.md`。
+
 ```bash
 cd desktop
 PYTHONPATH=. python3 -m pytest
@@ -62,7 +64,7 @@ g++ -std=c++17 -Wall -Wextra -I firmware/include \
   firmware/test/test_core.cpp \
   firmware/src/geometry.cpp \
   firmware/src/modbus_rtu.cpp firmware/src/json_mini.cpp \
-  firmware/src/host_cmd.cpp firmware/src/calib.cpp -lm -o /tmp/gimbal_core_test
+  firmware/src/host_cmd.cpp firmware/src/calib.cpp firmware/src/bus_scan.cpp -lm -o /tmp/gimbal_core_test
 /tmp/gimbal_core_test
 ```
 
@@ -86,7 +88,8 @@ pio device monitor
 - 默认路径没有 CAN/TWAI，也不再发送 C5…5C。
 - 4 台步进和 4 台舵机的 Modbus 请求串行排队，两条完整指令间隔至少 2 ms。
 - 步进读用 0x04，写用 0x06/0x10。舵机读用 0x03，写用 0x06/0x10。
-- 运动要先武装。急停向四台步进站号发立即停止 0xFC。舵机力矩写 0 只在扭矩寄存器已经配置时发生。
+- 运动要先解锁。解锁和轮询只作用于在线平台。急停向在线步进发立即停止 0xFC，未接入的不进入队列。舵机力矩写 0 只在扭矩寄存器已经配置、并且该舵机在线时发生。
+- 上电后以及收到 `scan` 时，步进用功能码 0x04 读使能状态 `0x2F`，舵机用功能码 0x03 读已配置的当前位置寄存器。没配置当前位置寄存器就不探测舵机，不编造地址。每站最多 2 次，间隔至少 2 ms。
 
 正常运行的加减速度是 1–200，0 表示直接启动，固件拒绝。51200 计数等于一圈。导程是 75 mm/圈，减速比按 1:1，counts/mm = 51200/75。脚本里的 mm/s 按这个导程换成 RPM：RPM = mm/s × 0.8。
 

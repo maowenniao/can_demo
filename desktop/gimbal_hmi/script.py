@@ -166,11 +166,41 @@ def parse_script(text: str) -> Script:
     return script
 
 
-def preflight(script: Script, facts: list[GimbalFacts], *, connected: bool, armed: bool) -> str | None:
+def blocked_platforms(script: Script, platforms: dict[int, str]) -> str | None:
+    used: set[int] = set()
+    for instr in script.instructions:
+        if instr.kind in {"HOME", "MOVE", "STOP", "WAIT_IDLE"}:
+            used.update(index + 1 for index in instr.gimbals)
+    parts: list[str] = []
+    for gimbal in range(1, 5):
+        if gimbal not in used:
+            continue
+        state = platforms.get(gimbal, "unknown")
+        if state == "absent":
+            parts.append(f"G{gimbal} 未接入")
+        elif state == "fault":
+            parts.append(f"G{gimbal} 异常")
+    if not parts:
+        return None
+    return "、".join(parts) + "，拒绝开始脚本"
+
+
+def preflight(
+    script: Script,
+    facts: list[GimbalFacts],
+    *,
+    connected: bool,
+    armed: bool,
+    platforms: dict[int, str] | None = None,
+) -> str | None:
     if not connected and script.has_motion:
         return "未连接，脚本可以编辑，但不能运行"
     if not armed and script.needs_arm:
         return "请先解锁"
+    if platforms is not None:
+        blocked = blocked_platforms(script, platforms)
+        if blocked:
+            return blocked
     homed = [item.rail_homed for item in facts]
     for instr in script.instructions:
         if instr.kind == "HOME":
@@ -412,8 +442,9 @@ class Player:
         connected: bool,
         armed: bool,
         loops: int | None,
+        platforms: dict[int, str] | None = None,
     ) -> bool:
-        reason = preflight(script, facts, connected=connected, armed=armed)
+        reason = preflight(script, facts, connected=connected, armed=armed, platforms=platforms)
         self._script = script
         self._facts = facts
         self._index = 0

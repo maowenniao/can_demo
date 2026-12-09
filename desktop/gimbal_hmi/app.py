@@ -17,6 +17,7 @@ from ttkbootstrap.widgets.scrolled import ScrolledText
 from gimbal_hmi.config_store import SM2924_REFERENCE, AppConfig, GimbalCal, load_config, save_config
 from gimbal_hmi.geometry import gap_mm_from_theta, theta_deg_from_gap
 from gimbal_hmi.link import SerialLink, SimLink, list_serial_ports
+from gimbal_hmi.presence import SERVO_STATIONS, STEPPER_STATIONS, command_block_reason
 from gimbal_hmi.rail import format_counts_per_mm
 from gimbal_hmi.script import GimbalFacts, Player, Recorder, ScriptError, format_number, parse_script
 
@@ -25,6 +26,13 @@ STEPPER_BG = "#1d4e89"
 STEPPER_FG = "#e7f1ff"
 SERVO_BG = "#e09a2b"
 SERVO_FG = "#2b1d08"
+def _dim(color: str) -> str:
+    red = int(color[1:3], 16)
+    green = int(color[3:5], 16)
+    blue = int(color[5:7], 16)
+    return f"#{red // 2:02x}{green // 2:02x}{blue // 2:02x}"
+
+
 PULSE_HINT = (
     "绝对位置按计数。51200 计数 = 一圈。\n"
     "导程 75 mm/圈，减速比按 1:1（若有减速需改）。\n"
@@ -121,6 +129,9 @@ class GimbalCard(ttk.Labelframe):
         self.index = index
         self.cal = cal
         self.app = app
+        self.platform_state = "unknown"
+        self.script_locked = False
+        self.presence_locked = False
         self.l_var = tk.StringVar(value=cal.arm_length_mm)
         self.d_var = tk.StringVar(value=cal.gap_mm)
         self.theta_var = tk.StringVar(value=cal.theta_deg)
@@ -134,6 +145,8 @@ class GimbalCard(ttk.Labelframe):
 
         self.status_label = ttk.Label(self, textvariable=self.status, justify="left", wraplength=640)
         self.status_label.pack(side="bottom", fill=X, pady=(8, 0))
+        self.presence_var = tk.StringVar(value="未扫描")
+        self.presence_label = ttk.Label(self, textvariable=self.presence_var)
 
         combo = ttk.Frame(self)
         combo.pack(side="bottom", fill=X, pady=(8, 0))
@@ -144,6 +157,8 @@ class GimbalCard(ttk.Labelframe):
         ttk.Label(combo, text="只动这一台：先步进，再同台舵机").pack(side=LEFT, padx=(0, 8))
         ttk.Button(combo, text="标定", command=self.open_calibration, bootstyle="link").pack(side=RIGHT)
 
+        self.presence_label.pack(fill=X, pady=(0, 6))
+        self._retitle()
         columns = ttk.Frame(self)
         columns.pack(fill=BOTH, expand=True)
         columns.columnconfigure(0, weight=1)
@@ -260,7 +275,31 @@ class GimbalCard(ttk.Labelframe):
         self.motion_entries.append(entry)
 
     def set_locked(self, locked: bool) -> None:
-        state = "disabled" if locked else "normal"
+        self.script_locked = locked
+        self._apply_enabled()
+
+    def show_platform(self, state: str) -> None:
+        self.platform_state = state
+        if state == "online":
+            self.presence_var.set("在线")
+        elif state == "absent":
+            self.presence_var.set("未接入。运动、校准和设置零位已锁住。")
+        elif state == "fault":
+            self.presence_var.set("异常。步进和舵机只有一台应答，已锁住。")
+        else:
+            self.presence_var.set("未扫描")
+        self.presence_locked = state in {"absent", "fault"}
+        self._retitle()
+        self._apply_enabled()
+
+    def _retitle(self) -> None:
+        short = {"online": "在线", "absent": "未接入", "fault": "异常"}.get(self.platform_state, "未扫描")
+        self.configure(
+            text=f"  {NAMES[self.index]} · {short}    步进站号 {self.index + 1}    舵机站号 {self.index + 11}  "
+        )
+
+    def _apply_enabled(self) -> None:
+        state = "disabled" if self.script_locked or self.presence_locked else "normal"
         for widget in self.motion_buttons + self.motion_entries:
             widget.configure(state=state)
 
@@ -592,8 +631,8 @@ class CalibrationDialog(ttk.Toplevel):
 class GimbalApp(ttk.Window):
     def __init__(self) -> None:
         super().__init__(title="四台双轴云台", themename="bootstrap-dark")
-        self.geometry("1640x1120")
-        self.minsize(1280, 900)
+        self.geometry("1680x1460")
+        self.minsize(1280, 1100)
         self.font = _font(self)
         self.option_add("*Font", self.font)
         self.config_data = load_config()
@@ -636,6 +675,7 @@ class GimbalApp(ttk.Window):
         ttk.Button(bar, text="急停", command=self.estop, bootstyle="danger").pack(side=LEFT)
         ttk.Label(bar, textvariable=self.conn_var).pack(side=RIGHT)
         self.refresh_ports()
+        self._build_devices()
 
         self.log_frame = ttk.Labelframe(self, text=" JSON Lines ", padding=8)
         self.log_frame.pack(side="bottom", fill=X, padx=12, pady=(0, 10))
@@ -674,6 +714,38 @@ class GimbalApp(ttk.Window):
             self.cards.append(card)
         grid.columnconfigure(0, weight=1, uniform="gimbal")
         grid.columnconfigure(1, weight=1, uniform="gimbal")
+
+    def _build_devices(self) -> None:
+        box = ttk.Labelframe(self, text=" 已连接设备 ", padding=(12, 8))
+        box.pack(fill=X, padx=12, pady=(0, 8))
+        row = ttk.Frame(box)
+        row.pack(fill=X)
+        self.station_labels: dict[int, tk.Label] = {}
+        for station in STEPPER_STATIONS:
+            self.station_labels[station] = self._station_chip(row, station, STEPPER_BG, STEPPER_FG)
+        ttk.Separator(row, orient="vertical").pack(side=LEFT, fill="y", padx=8)
+        for station in SERVO_STATIONS:
+            self.station_labels[station] = self._station_chip(row, station, SERVO_BG, SERVO_FG)
+        ttk.Button(row, text="刷新设备", command=self.refresh_devices, bootstyle="secondary").pack(side=LEFT, padx=(12, 0))
+        self.device_hint = tk.StringVar(value="未扫描。连接后会列出站号；同一台的步进和舵机要一起接入。")
+        ttk.Label(box, textvariable=self.device_hint, wraplength=1500).pack(anchor="w", pady=(6, 0))
+        self.sim_row = ttk.Frame(box)
+        ttk.Label(self.sim_row, text="仿真在线").pack(side=LEFT)
+        self.sim_online = []
+        for index, name in enumerate(NAMES):
+            variable = tk.BooleanVar(value=True)
+            self.sim_online.append(variable)
+            ttk.Checkbutton(self.sim_row, text=name, variable=variable).pack(side=LEFT, padx=(8, 0))
+        ttk.Label(self.sim_row, text="勾选后点刷新设备。仿真按整台平台切换，两台设备同时在线或同时未接入。").pack(
+            side=LEFT, padx=12
+        )
+
+    def _station_chip(self, parent: ttk.Frame, station: int, bg: str, fg: str) -> tk.Label:
+        label = tk.Label(parent, text=f"{station} 未扫描", bg=bg, fg=fg, padx=8, pady=3)
+        label.pack(side=LEFT, padx=(0, 6))
+        label._online_bg = bg  # noqa: SLF001 - 记住这颗色块原来的蓝或橙
+        label._online_fg = fg
+        return label
 
     def _build_script(self, page: ttk.Frame) -> None:
         self.script_frame = page
@@ -916,7 +988,15 @@ class GimbalApp(ttk.Window):
             self.script_status.set(str(exc))
             return
         facts = [self._card_facts(card) for card in self.cards]
-        if not self.player.begin(script, facts, connected=self.link is not None, armed=self.armed.get(), loops=self._loops()):
+        platforms = {index + 1: card.platform_state for index, card in enumerate(self.cards)}
+        if not self.player.begin(
+            script,
+            facts,
+            connected=self.link is not None,
+            armed=self.armed.get(),
+            loops=self._loops(),
+            platforms=platforms,
+        ):
             self.script_status.set(self.player.message)
             return
         for card in self.cards:
@@ -995,6 +1075,7 @@ class GimbalApp(ttk.Window):
         widget = getattr(self.log, "text", self.log)
         widget.insert(END, text + "\n")
         widget.see(END)
+        self._observe_devices(text)
         self._feed_player(text)
         if "请先设置零位" in text or "只校准这一台" in text:
             for index, name in enumerate(NAMES):
@@ -1025,10 +1106,70 @@ class GimbalApp(ttk.Window):
         else:
             self.after(0, lambda value=text: self._write_log(value))
 
+    def _observe_devices(self, text: str) -> None:
+        raw = text.strip()
+        if raw.startswith(">> ") or not raw.startswith("{"):
+            return
+        try:
+            event = json.loads(raw)
+        except json.JSONDecodeError:
+            return
+        if isinstance(event, dict) and event.get("evt") == "devices":
+            self.apply_devices(event)
+
+    def apply_devices(self, event: dict) -> None:
+        stations = {int(item["id"]): item for item in event.get("stations", []) if "id" in item}
+        platforms = {int(item["gimbal"]): str(item.get("state", "unknown")) for item in event.get("platforms", [])}
+        for station, label in self.station_labels.items():
+            item = stations.get(station)
+            state = str(item.get("state", "unknown")) if item else "unknown"
+            gimbal = int(item["gimbal"]) if item and "gimbal" in item else (station if station <= 4 else station - 10)
+            platform = platforms.get(gimbal, "unknown")
+            if state == "online":
+                text = f"{station} 在线"
+                bg, fg = label._online_bg, label._online_fg
+            elif state == "offline" and platform == "fault":
+                text = f"{station} 异常"
+                bg, fg = label._online_bg, "#ffd0c8"
+            elif state == "offline":
+                text = f"{station} 未接入"
+                bg, fg = _dim(label._online_bg), "#d5dbe3"
+            elif state == "unconfigured":
+                text = f"{station} 未配置"
+                bg, fg = label._online_bg, label._online_fg
+            else:
+                text = f"{station} 未扫描"
+                bg, fg = label._online_bg, label._online_fg
+            label.configure(text=text, bg=bg, fg=fg)
+        for index, card in enumerate(self.cards):
+            card.show_platform(platforms.get(index + 1, "unknown"))
+        online = event.get("online", [])
+        if isinstance(online, list):
+            shown = "、".join(str(item) for item in online) if online else "无"
+            self.device_hint.set(f"在线站号：{shown}。未接入不报错；只有一台应答的平台按异常锁住。")
+
+    def refresh_devices(self) -> None:
+        if self.link is None:
+            self.device_hint.set("未连接，不能扫描。")
+            return
+        if self.sim and isinstance(self.link, SimLink):
+            selected = {index + 1 for index, variable in enumerate(self.sim_online) if variable.get()}
+            self.link.set_online_gimbals(selected)
+        else:
+            for index in range(4):
+                self.send_gimbal_config(index)
+        self.send({"cmd": "scan"})
+
     def send(self, payload: dict) -> None:
+        gimbal = payload.get("gimbal")
+        if payload.get("cmd") in {"stepper", "servo"} and isinstance(gimbal, int) and 1 <= gimbal <= 4:
+            reason = command_block_reason(gimbal, self.cards[gimbal - 1].platform_state)
+            if reason:
+                self._write_log(reason)
+                self.cards[gimbal - 1].status.set(reason)
+                return
         if self.link is None:
             self._write_log("未连接，这条指令只留在界面：" + json.dumps(payload, ensure_ascii=False))
-            gimbal = payload.get("gimbal")
             if isinstance(gimbal, int) and 1 <= gimbal <= 4:
                 self.cards[gimbal - 1].status.set("未连接，角度或脉冲没有发到控制器。")
             return
@@ -1050,6 +1191,7 @@ class GimbalApp(ttk.Window):
             "zero_counts": _blank_number(cal.zero_counts),
             "counts_per_rev": _blank_number(cal.counts_per_rev),
             "counts_per_mm": _blank_number(cal.counts_per_mm),
+            "position_reg": _blank_number(cal.position_reg),
             "lock_reg": _blank_number(cal.lock_reg),
             "fault_reset_reg": _blank_number(cal.fault_reset_reg),
             "servo_zero_set": cal.zero_set,
@@ -1071,15 +1213,19 @@ class GimbalApp(ttk.Window):
             return
         self.link = link
         self.sim = False
+        self.sim_row.pack_forget()
         self.conn_var.set(f"已连接 {port}")
         self.send({"cmd": "ping"})
+        self.refresh_devices()
 
     def connect_sim(self) -> None:
         self.disconnect()
         self.link = SimLink(self.on_line)
         self.sim = True
+        self.sim_row.pack(fill=X, pady=(6, 0))
         self.conn_var.set("仿真连接。组帧会写进日志，总线上没有设备。")
         self.send({"cmd": "ping"})
+        self.refresh_devices()
 
     def disconnect(self) -> None:
         if self.link is not None:
@@ -1087,6 +1233,16 @@ class GimbalApp(ttk.Window):
         self.link = None
         self.sim = False
         self.armed.set(False)
+        if hasattr(self, "sim_row"):
+            self.sim_row.pack_forget()
+        if hasattr(self, "cards"):
+            for card in self.cards:
+                card.show_platform("unknown")
+        if hasattr(self, "station_labels"):
+            for station, label in self.station_labels.items():
+                label.configure(text=f"{station} 未扫描", bg=label._online_bg, fg=label._online_fg)
+        if hasattr(self, "device_hint"):
+            self.device_hint.set("未扫描。连接后会列出站号；同一台的步进和舵机要一起接入。")
         if self.player.state in {"running", "paused"}:
             self.player.feed({"evt": "err", "msg": "连接已断开，脚本停在当前行"})
             self._finish_playback()
@@ -1096,7 +1252,11 @@ class GimbalApp(ttk.Window):
     def arm(self) -> None:
         self.armed.set(True)
         self.send({"cmd": "arm"})
-        self.conn_var.set(("仿真" if self.sim else "串口") + " · 已解锁" if self.link else "未连接，解锁只在连接后生效")
+        self.conn_var.set(
+            (("仿真" if self.sim else "串口") + " · 已解锁，只对在线平台下发")
+            if self.link
+            else "未连接，解锁只在连接后生效"
+        )
 
     def estop(self) -> None:
         playing = self.player.state in {"running", "paused"}
@@ -1107,7 +1267,7 @@ class GimbalApp(ttk.Window):
         self.armed.set(False)
         self.send({"cmd": "estop"})
         for card in self.cards:
-            card.status.set("急停。四台步进站号会收到 0xFC；舵机只有配了扭矩寄存器才会写 0。")
+            card.status.set("急停。在线步进会收到 0xFC；未接入的不进入队列。舵机只有配了扭矩寄存器才会写 0。")
 
     def destroy(self) -> None:
         for card in getattr(self, "cards", []):

@@ -19,6 +19,13 @@ struct Action {
   std::vector<uint8_t> bytes;
 };
 
+enum LinkState {
+  kLinkUnknown = 0,
+  kLinkUp = 1,
+  kLinkDown = 2,
+  kLinkUnconfigured = 3,
+};
+
 struct GimbalSetup {
   uint8_t stepper_station = 1;
   int servo_station = 11;
@@ -26,6 +33,8 @@ struct GimbalSetup {
   uint16_t target_reg = 0;
   bool torque_reg_set = false;
   uint16_t torque_reg = 0;
+  bool position_reg_set = false;
+  uint16_t position_reg = 0;
   bool zero_counts_set = false;
   double zero_counts = 0;
   bool counts_per_rev_set = false;
@@ -42,7 +51,10 @@ struct GimbalSetup {
 
 struct Runtime {
   bool armed = false;
+  bool scanning = false;
   GimbalSetup gimbal[4];
+  LinkState stepper_link[4] = {kLinkUnknown, kLinkUnknown, kLinkUnknown, kLinkUnknown};
+  LinkState servo_link[4] = {kLinkUnknown, kLinkUnknown, kLinkUnknown, kLinkUnknown};
   Runtime();
 };
 
@@ -52,6 +64,8 @@ struct Result {
   bool clear_queue = false;
   bool abort_calib = false;
   bool start_calib = false;
+  bool start_scan = false;
+  bool abort_scan = false;
   int calib_gimbal = 0;
   uint8_t calib_dir = 0;
   uint16_t calib_speed = 0;

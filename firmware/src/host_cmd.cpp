@@ -1,5 +1,6 @@
 #include "host_cmd.h"
 
+#include "bus_scan.h"
 #include "calib.h"
 #include "geometry.h"
 #include "json_mini.h"
@@ -104,6 +105,9 @@ Result handle_line(Runtime& runtime, const std::string& line) {
   }
   if (cmd == "estop") {
     for (int i = 0; i < 4; ++i) {
+      if (runtime.stepper_link[i] == kLinkDown) {
+        continue;
+      }
       const uint8_t station = runtime.gimbal[i].stepper_station;
       if (!station_ok(station)) {
         result.json = err("bad_station", "步进站号必须是 1–255，禁止广播 0");
@@ -112,18 +116,31 @@ Result handle_line(Runtime& runtime, const std::string& line) {
       }
       result.actions.push_back(
           modbus_action(i + 1, station, modbus::write_single(station, 0x00FC, 0x0001, kCrc)));
-      if (runtime.gimbal[i].torque_reg_set && station_ok(runtime.gimbal[i].servo_station)) {
+      if (runtime.gimbal[i].torque_reg_set && station_ok(runtime.gimbal[i].servo_station) &&
+          runtime.servo_link[i] != kLinkDown) {
         const uint8_t servo = static_cast<uint8_t>(runtime.gimbal[i].servo_station);
         result.actions.push_back(modbus_action(
             i + 1, servo, modbus::write_single(servo, runtime.gimbal[i].torque_reg, 0, kCrc)));
       }
     }
     runtime.armed = false;
+    runtime.scanning = false;
     result.abort_calib = true;
+    result.abort_scan = true;
     result.clear_queue = true;
     result.json =
-        "{\"evt\":\"ack\",\"cmd\":\"estop\",\"ok\":true,\"armed\":false,\"note\":\"四台步进站号各发一次 "
-        "0xFC；正在进行的单台校准会停掉\"}";
+        "{\"evt\":\"ack\",\"cmd\":\"estop\",\"ok\":true,\"armed\":false,\"note\":\"在线步进各发一次 "
+        "0xFC；未接入的不进入队列。正在进行的单台校准会停掉\"}";
+    return result;
+  }
+  if (cmd == "scan") {
+    if (calib::shared_machine().active()) {
+      result.json = err("calib_busy", "正在校准，扫描先不开始");
+      return result;
+    }
+    runtime.scanning = true;
+    result.start_scan = true;
+    result.json = "{\"evt\":\"ack\",\"cmd\":\"scan\",\"ok\":true}";
     return result;
   }
   if (cmd == "config") {
@@ -159,7 +176,8 @@ Result handle_line(Runtime& runtime, const std::string& line) {
         setup.servo_station = static_cast<int>(station);
       }
       if (!optional_u16(obj, "target_reg", setup.target_reg_set, setup.target_reg) ||
-          !optional_u16(obj, "torque_reg", setup.torque_reg_set, setup.torque_reg)) {
+          !optional_u16(obj, "torque_reg", setup.torque_reg_set, setup.torque_reg) ||
+          !optional_u16(obj, "position_reg", setup.position_reg_set, setup.position_reg)) {
         result.json = err("bad_reg", "寄存器地址必须是 0–65535");
         return result;
       }
@@ -168,6 +186,9 @@ Result handle_line(Runtime& runtime, const std::string& line) {
       }
       if (obj.is_null("torque_reg")) {
         setup.torque_reg_set = false;
+      }
+      if (obj.is_null("position_reg")) {
+        setup.position_reg_set = false;
       }
       double zero = 0;
       if (obj.is_null("zero_counts")) {
@@ -231,6 +252,16 @@ Result handle_line(Runtime& runtime, const std::string& line) {
     uint8_t station = runtime.gimbal[index].stepper_station;
     if (!station_ok(station)) {
       result.json = err("bad_station", "步进站号必须是 1–255，禁止广播 0");
+      return result;
+    }
+    if (runtime.scanning) {
+      result.json = err("scan_busy", "正在扫描总线，这一笔先不发");
+      return result;
+    }
+    std::string block_code;
+    std::string block_message;
+    if (busscan::blocked(runtime, index, false, block_code, block_message)) {
+      result.json = err(block_code.c_str(), block_message.c_str());
       return result;
     }
     const std::string op = obj.str("op");
@@ -440,6 +471,16 @@ Result handle_line(Runtime& runtime, const std::string& line) {
     GimbalSetup& setup = runtime.gimbal[index];
     if (!station_ok(setup.servo_station)) {
       result.json = err("bad_station", "舵机站号必须是 1–253，禁止广播 0");
+      return result;
+    }
+    if (runtime.scanning) {
+      result.json = err("scan_busy", "正在扫描总线，这一笔先不发");
+      return result;
+    }
+    std::string block_code;
+    std::string block_message;
+    if (busscan::blocked(runtime, index, true, block_code, block_message)) {
+      result.json = err(block_code.c_str(), block_message.c_str());
       return result;
     }
     const uint8_t station = static_cast<uint8_t>(setup.servo_station);

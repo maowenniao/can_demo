@@ -5,14 +5,18 @@
 #include <vector>
 
 #include "board_config.h"
+#include "bus_scan.h"
 #include "calib.h"
 #include "host_cmd.h"
 #include "json_mini.h"
 
 static hostcmd::Runtime g_runtime;
+static busscan::Scanner g_scan;
 static std::string g_line;
 static std::deque<std::vector<uint8_t>> g_queue;
 static bool g_busy = false;
+static bool g_from_scan = false;
+static uint8_t g_inflight_station = 0;
 static uint32_t g_tx_ms = 0;
 static uint32_t g_rx_ms = 0;
 static uint32_t g_quiet_until = 0;
@@ -36,9 +40,39 @@ static void rs485_write(const uint8_t* data, size_t length) {
 
 static void finish_transaction() {
   g_busy = false;
+  g_from_scan = false;
+  g_inflight_station = 0;
   g_rx_open = false;
   g_rx.clear();
   g_quiet_until = millis() + BOARD_CMD_GAP_MS;
+}
+
+static void emit_scan_event() {
+  std::string event;
+  if (g_scan.take_event(event)) {
+    Serial.println(event.c_str());
+  }
+}
+
+static void begin_request(const std::vector<uint8_t>& request, bool from_scan) {
+  rs485_write(request.data(), request.size());
+  g_busy = true;
+  g_from_scan = from_scan;
+  g_inflight_station = request.empty() ? 0 : request[0];
+  g_tx_ms = millis();
+  g_rx_open = false;
+  g_rx.clear();
+}
+
+static void note_runtime_link(bool up) {
+  if (g_inflight_station == 0) {
+    return;
+  }
+  const bool changed = up ? busscan::note_reply(g_runtime, g_inflight_station, g_rx)
+                          : busscan::note_station(g_runtime, g_inflight_station, false);
+  if (changed && !g_scan.active()) {
+    Serial.println(busscan::devices_json(g_runtime).c_str());
+  }
 }
 
 static void poll_master() {
@@ -53,20 +87,30 @@ static void poll_master() {
     }
   }
   if (!g_busy) {
-    if (!g_queue.empty() && static_cast<int32_t>(millis() - g_quiet_until) >= 0) {
-      const std::vector<uint8_t> request = g_queue.front();
-      g_queue.pop_front();
-      rs485_write(request.data(), request.size());
-      g_busy = true;
-      g_tx_ms = millis();
-      g_rx_open = false;
-      g_rx.clear();
+    if (static_cast<int32_t>(millis() - g_quiet_until) >= 0) {
+      if (g_scan.active() && !g_scan.waiting()) {
+        std::vector<uint8_t> frame;
+        if (g_scan.next_frame(frame)) {
+          begin_request(frame, true);
+          return;
+        }
+      }
+      if (!g_scan.active() && !g_queue.empty()) {
+        const std::vector<uint8_t> request = g_queue.front();
+        g_queue.pop_front();
+        begin_request(request, false);
+      }
     }
     return;
   }
   if (g_rx_open && static_cast<uint32_t>(millis() - g_rx_ms) >= BOARD_CMD_GAP_MS) {
     emit_hex_event("modbus_rx", g_rx.data(), g_rx.size());
-    if (calib::shared_machine().active()) {
+    if (g_from_scan) {
+      if (g_scan.waiting()) {
+        g_scan.on_reply(g_runtime, g_rx);
+        emit_scan_event();
+      }
+    } else if (calib::shared_machine().active()) {
       const calib::Output step = calib::shared_machine().on_reply(g_rx);
       if (!step.message.empty()) {
         Serial.println(step.message.c_str());
@@ -74,17 +118,27 @@ static void poll_master() {
       if (step.send) {
         g_queue.push_back(step.frame);
       }
+      note_runtime_link(true);
+    } else {
+      note_runtime_link(true);
     }
     finish_transaction();
     return;
   }
   if (!g_rx_open && static_cast<uint32_t>(millis() - g_tx_ms) >= BOARD_REPLY_TIMEOUT_MS) {
-    if (calib::shared_machine().active()) {
+    if (g_from_scan) {
+      if (g_scan.waiting()) {
+        g_scan.on_timeout(g_runtime);
+        emit_scan_event();
+      }
+    } else if (calib::shared_machine().active()) {
       const calib::Output step = calib::shared_machine().on_timeout();
       if (!step.message.empty()) {
         Serial.println(step.message.c_str());
       }
+      note_runtime_link(false);
     } else {
+      note_runtime_link(false);
       Serial.println("{\"evt\":\"err\",\"code\":\"modbus_timeout\",\"msg\":\"这一笔没有等到应答\"}");
     }
     finish_transaction();
@@ -98,6 +152,8 @@ void setup() {
       "{\"evt\":\"hello\",\"fw\":\"0.2.0\",\"board\":\"ESP32-S3-RS485-CAN\",\"sku\":32154,"
       "\"bus\":\"rs485\",\"baud\":115200,\"stepper_stations\":[1,2,3,4],"
       "\"servo_stations\":[11,12,13,14],\"armed\":false,\"cdc\":\"jsonl\"}");
+  g_scan.start(g_runtime);
+  emit_scan_event();
 }
 
 void loop() {
@@ -110,9 +166,16 @@ void loop() {
         if (result.abort_calib) {
           calib::shared_machine().abort();
         }
+        if (result.abort_scan) {
+          g_scan.abort(g_runtime);
+        }
         if (result.clear_queue) {
           g_queue.clear();
         }
+        if (result.start_scan) {
+          g_scan.start(g_runtime);
+        }
+        emit_scan_event();
         if (result.start_calib) {
           calib::Input input;
           input.gimbal = result.calib_gimbal;

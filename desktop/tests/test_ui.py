@@ -3,7 +3,8 @@ from pathlib import Path
 
 os.environ["GIMBAL_CONFIG_PATH"] = str(Path("/tmp/gimbal-hmi-test-config.json"))
 
-from gimbal_hmi.app import CalibrationDialog, ConfirmDialog, GimbalApp
+from gimbal_hmi.app import STEPPER_BG, CalibrationDialog, ConfirmDialog, GimbalApp
+from gimbal_hmi.presence import build_devices_event
 
 
 def test_distance_mode_updates_four_gimbals_without_hardware():
@@ -97,5 +98,41 @@ def test_cards_separate_motors_and_keep_status_visible():
         assert "取消" in labels
         assert "OK" not in labels
         confirm.destroy()
+    finally:
+        app.destroy()
+
+
+def test_connected_devices_lock_absent_and_fault_cards():
+    app = GimbalApp()
+    try:
+        app.update_idletasks()
+        assert "已连接设备" in "\n".join(_texts(app))
+        assert "刷新设备" in "\n".join(_texts(app))
+        app.connect_sim()
+        app.sim_online[1].set(False)
+        app.sim_online[3].set(False)
+        app.refresh_devices()
+        app.update_idletasks()
+        assert app.station_labels[1].cget("text") == "1 在线"
+        assert app.station_labels[11].cget("text") == "11 在线"
+        assert app.station_labels[2].cget("text") == "2 未接入"
+        assert app.station_labels[14].cget("text") == "14 未接入"
+        assert app.station_labels[1].cget("bg") == STEPPER_BG
+        assert app.cards[0].platform_state == "online"
+        assert app.cards[1].platform_state == "absent"
+        assert app.cards[1].presence_locked
+        assert str(app.cards[1].motion_buttons[0].cget("state")) == "disabled"
+        assert str(app.cards[0].motion_buttons[0].cget("state")) == "normal"
+        app.send({"cmd": "stepper", "gimbal": 2, "op": "stop"})
+        assert "G2 未接入" in app.cards[1].status.get()
+        fault = build_devices_event({1: "online", 11: "offline", 2: "offline", 12: "offline", 3: "online", 13: "online", 4: "online", 14: "online"})
+        app.apply_devices(fault)
+        assert app.cards[0].platform_state == "fault"
+        assert "异常" in app.cards[0].presence_var.get()
+        assert str(app.cards[0].motion_buttons[0].cget("state")) == "disabled"
+        assert app.station_labels[1].cget("text") == "1 在线"
+        assert app.station_labels[11].cget("text") == "11 异常"
+        app.send({"cmd": "servo", "gimbal": 1, "op": "set_center"})
+        assert "已锁定" in app.cards[0].status.get()
     finally:
         app.destroy()

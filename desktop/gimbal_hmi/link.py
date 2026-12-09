@@ -12,6 +12,7 @@ from serial.tools import list_ports
 
 from gimbal_hmi.geometry import theta_deg_from_gap, theta_to_counts
 from gimbal_hmi.modbus import stepper_absolute
+from gimbal_hmi.presence import event_for_online_platforms
 
 
 def list_serial_ports() -> list[str]:
@@ -81,6 +82,11 @@ class SimLink:
         self.servo_station = (11, 12, 13, 14)
         self.zero_set = [False, False, False, False]
         self.servo_counts = [None, None, None, None]
+        self.online_gimbals = {1, 2, 3, 4}
+        self.scanned = False
+
+    def set_online_gimbals(self, gimbals: set[int]) -> None:
+        self.online_gimbals = {gimbal for gimbal in gimbals if gimbal in {1, 2, 3, 4}}
 
     @property
     def connected(self) -> bool:
@@ -109,6 +115,10 @@ class SimLink:
             if isinstance(gimbal, int) and 1 <= gimbal <= 4:
                 self.calibration[gimbal - 1] = payload
             self._emit({"evt": "ack", "cmd": "config", "ok": True, "sim": True})
+        elif cmd == "scan":
+            self.scanned = True
+            self._emit({"evt": "ack", "cmd": "scan", "ok": True, "sim": True})
+            self._emit(event_for_online_platforms(self.online_gimbals))
         elif cmd == "stepper":
             self._stepper(payload)
         elif cmd == "servo":
@@ -116,9 +126,26 @@ class SimLink:
         else:
             self._emit({"evt": "err", "code": "bad_cmd", "sim": True})
 
+    def _reject_offline(self, gimbal: int) -> bool:
+        if not self.scanned or gimbal in self.online_gimbals:
+            return False
+        self._emit(
+            {
+                "evt": "err",
+                "ok": False,
+                "code": "platform_offline",
+                "sim": True,
+                "gimbal": gimbal,
+                "msg": f"G{gimbal} 未接入，不下发运动、校准或设置零位",
+            }
+        )
+        return True
+
     def _stepper(self, payload: dict) -> None:
         gimbal = int(payload.get("gimbal", 0))
         op = payload.get("op")
+        if self._reject_offline(gimbal):
+            return
         if op == "calibrate":
             if not self.armed:
                 self._emit({"evt": "err", "code": "not_armed", "sim": True, "gimbal": gimbal, "msg": "请先解锁"})
@@ -201,6 +228,8 @@ class SimLink:
     def _servo(self, payload: dict) -> None:
         op = payload.get("op")
         gimbal = int(payload.get("gimbal", 0))
+        if self._reject_offline(gimbal):
+            return
         if op == "set_center":
             if not self.armed:
                 self._emit({"evt": "err", "code": "not_armed", "sim": True, "gimbal": gimbal, "msg": "请先解锁"})

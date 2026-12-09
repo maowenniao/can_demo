@@ -3,6 +3,7 @@
 
 #include <string>
 
+#include "bus_scan.h"
 #include "calib.h"
 #include "geometry.h"
 #include "host_cmd.h"
@@ -141,6 +142,118 @@ int main() {
   expect(retired.actions.empty() && retired.json.find("bad_station") != std::string::npos, "stations 5-8 rejected");
   auto g4 = hostcmd::handle_line(runtime, "{\"cmd\":\"servo\",\"gimbal\":4,\"op\":\"read\",\"reg\":128,\"count\":1}");
   expect(g4.actions.size() == 1 && g4.actions[0].station == 14, "G4 servo station is 14");
+
+  auto reply_of = [](uint8_t station, uint8_t func) {
+    std::vector<uint8_t> frame = {station, func, 2, 0x00, 0x01};
+    const uint16_t crc = modbus::crc16(frame.data(), frame.size());
+    frame.push_back(static_cast<uint8_t>(crc & 0xFF));
+    frame.push_back(static_cast<uint8_t>((crc >> 8) & 0xFF));
+    return frame;
+  };
+  hostcmd::Runtime scan_runtime;
+  for (int i = 0; i < 4; ++i) {
+    scan_runtime.gimbal[i].position_reg_set = true;
+    scan_runtime.gimbal[i].position_reg = 257;
+  }
+  auto scan_cmd = hostcmd::handle_line(scan_runtime, "{\"cmd\":\"scan\"}");
+  expect(scan_cmd.start_scan && scan_cmd.actions.empty() && scan_runtime.scanning, "scan command is read-only");
+  auto during = hostcmd::handle_line(scan_runtime, "{\"cmd\":\"stepper\",\"gimbal\":1,\"op\":\"read_pos\"}");
+  expect(during.actions.empty() && during.json.find("scan_busy") != std::string::npos, "no poll during scan");
+
+  busscan::Scanner scanner;
+  scanner.start(scan_runtime);
+  std::string started_event;
+  expect(scanner.take_event(started_event) && started_event.find("\"evt\":\"devices\"") != std::string::npos,
+         "scan publishes devices");
+  const uint8_t up_stations[] = {1, 11, 3, 13};
+  auto station_up = [&](uint8_t station) {
+    for (uint8_t item : up_stations) {
+      if (item == station) {
+        return true;
+      }
+    }
+    return false;
+  };
+  int probes = 0;
+  while (scanner.active() && probes < 40) {
+    std::vector<uint8_t> frame;
+    expect(scanner.next_frame(frame), "scan frame");
+    expect(frame.size() > 5 && (frame[1] == 0x03 || frame[1] == 0x04), "scan is read only");
+    expect(frame[0] != 0, "scan does not broadcast");
+    if (frame[1] == 0x04) {
+      expect(frame[2] == 0x00 && frame[3] == 0x2F && frame[5] == 0x01, "stepper probe is 0x2F");
+    } else {
+      expect(frame[2] == 0x01 && frame[3] == 0x01 && frame[5] == 0x01, "servo probe uses configured position 257");
+    }
+    ++probes;
+    if (station_up(frame[0])) {
+      scanner.on_reply(scan_runtime, reply_of(frame[0], frame[1]));
+    } else {
+      scanner.on_timeout(scan_runtime);
+      if (scanner.active() && !scanner.waiting()) {
+        std::vector<uint8_t> again;
+        expect(scanner.next_frame(again) && again[0] == frame[0], "one retry on the same station");
+        ++probes;
+        scanner.on_timeout(scan_runtime);
+      }
+    }
+  }
+  expect(!scanner.active(), "scan finished");
+  std::string done;
+  expect(scanner.take_event(done), "final devices event");
+  expect(done.find("\"online\":[1,11,3,13]") != std::string::npos, "G1 and G3 online");
+  expect(done.find("\"offline\":[2,12,4,14]") != std::string::npos, "G2 and G4 offline");
+  expect(done.find("\"state\":\"absent\"") != std::string::npos, "both silent is absent");
+  expect(done.find("\"state\":\"fault\"") == std::string::npos, "paired silence is not a fault");
+  expect(!scan_runtime.scanning, "scan released");
+
+  auto offline_move = hostcmd::handle_line(
+      scan_runtime,
+      "{\"cmd\":\"stepper\",\"gimbal\":2,\"op\":\"abs\",\"dir\":0,\"acc\":10,\"speed_rpm\":10,\"pulses\":1}");
+  expect(offline_move.actions.empty() && offline_move.json.find("platform_offline") != std::string::npos,
+         "offline platform locked");
+  auto offline_zero = hostcmd::handle_line(scan_runtime, "{\"cmd\":\"servo\",\"gimbal\":2,\"op\":\"set_center\"}");
+  expect(offline_zero.actions.empty() && offline_zero.json.find("platform_offline") != std::string::npos,
+         "offline set-zero locked");
+  hostcmd::handle_line(scan_runtime, "{\"cmd\":\"arm\"}");
+  auto online_move = hostcmd::handle_line(
+      scan_runtime,
+      "{\"cmd\":\"stepper\",\"gimbal\":1,\"op\":\"abs\",\"dir\":0,\"acc\":10,\"speed_rpm\":10,\"pulses\":1}");
+  expect(online_move.actions.size() == 1 && online_move.actions[0].station == 1, "online platform still moves");
+  auto offline_cal = hostcmd::handle_line(
+      scan_runtime, "{\"cmd\":\"stepper\",\"gimbal\":4,\"op\":\"calibrate\",\"dir\":0,\"speed_rpm\":100}");
+  expect(!offline_cal.start_calib && offline_cal.json.find("platform_offline") != std::string::npos,
+         "offline calibrate locked");
+  scan_runtime.stepper_link[2] = hostcmd::kLinkUp;
+  scan_runtime.servo_link[2] = hostcmd::kLinkDown;
+  auto fault = hostcmd::handle_line(
+      scan_runtime, "{\"cmd\":\"stepper\",\"gimbal\":3,\"op\":\"calibrate\",\"dir\":0,\"speed_rpm\":100}");
+  expect(!fault.start_calib && fault.json.find("platform_fault") != std::string::npos, "half-present platform locked");
+  auto fault_read = hostcmd::handle_line(scan_runtime, "{\"cmd\":\"stepper\",\"gimbal\":3,\"op\":\"read_arrived\"}");
+  expect(fault_read.actions.empty() && fault_read.json.find("platform_fault") != std::string::npos,
+         "fault platform is not polled");
+  auto estop_online = hostcmd::handle_line(scan_runtime, "{\"cmd\":\"estop\"}");
+  expect(estop_online.actions.size() == 2, "estop only answering steppers");
+  expect(estop_online.actions[0].station == 1 && estop_online.actions[1].station == 3, "estop skips absent steppers");
+  expect(estop_online.abort_scan, "estop aborts a scan");
+
+  hostcmd::Runtime bare;
+  busscan::Scanner steppers_only;
+  steppers_only.start(bare);
+  steppers_only.take_event(started_event);
+  int stepper_probes = 0;
+  bool saw_servo = false;
+  while (steppers_only.active() && stepper_probes < 16) {
+    std::vector<uint8_t> frame;
+    expect(steppers_only.next_frame(frame), "unconfigured servo scan frame");
+    if (frame[1] == 0x03) {
+      saw_servo = true;
+    }
+    expect(frame[1] == 0x04, "no servo probe without position_reg");
+    steppers_only.on_reply(bare, reply_of(frame[0], frame[1]));
+    ++stepper_probes;
+  }
+  expect(stepper_probes == 4 && !saw_servo, "four stepper probes and no invented servo register");
 
   if (g_failed) {
     fprintf(stderr, "%d failed\n", g_failed);
