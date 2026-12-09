@@ -255,6 +255,27 @@ int main() {
   }
   expect(stepper_probes == 4 && !saw_servo, "four stepper probes and no invented servo register");
 
+  hostcmd::Runtime rail;
+  rail.gimbal[0].counts_per_mm_set = true;
+  rail.gimbal[0].counts_per_mm = 51200.0 / 75.0;
+  hostcmd::handle_line(rail, "{\"cmd\":\"arm\"}");
+  auto too_far = hostcmd::handle_line(
+      rail, "{\"cmd\":\"stepper\",\"gimbal\":1,\"op\":\"abs_mm\",\"dir\":0,\"acc\":10,\"speed_rpm\":8,\"mm\":2000.1}");
+  expect(too_far.actions.empty() && too_far.json.find("soft_limit") != std::string::npos, "abs_mm soft limit");
+  auto at_zero = hostcmd::handle_line(
+      rail, "{\"cmd\":\"stepper\",\"gimbal\":1,\"op\":\"abs_mm\",\"dir\":0,\"acc\":10,\"speed_rpm\":8,\"mm\":0}");
+  expect(at_zero.actions.size() == 1 && at_zero.actions[0].bytes[1] == 0x10 && at_zero.actions[0].bytes[3] == 0xF2,
+         "zero mm still uses absolute register F2");
+  auto at_30 = hostcmd::handle_line(
+      rail, "{\"cmd\":\"stepper\",\"gimbal\":1,\"op\":\"abs_mm\",\"dir\":0,\"acc\":10,\"speed_rpm\":8,\"mm\":30}");
+  expect(at_30.actions.size() == 1, "30 mm absolute move");
+  if (at_30.actions.size() == 1) {
+    const std::vector<uint8_t>& frame = at_30.actions[0].bytes;
+    expect(frame.size() > 14 && frame[1] == 0x10 && frame[3] == 0xF2, "30 mm is function 10 register F2");
+    expect(frame[11] == 0x00 && frame[12] == 0x00 && frame[13] == 0x50 && frame[14] == 0x00,
+           "30 mm is 20480 counts at 51200/75");
+  }
+
   if (g_failed) {
     fprintf(stderr, "%d failed\n", g_failed);
     return 1;

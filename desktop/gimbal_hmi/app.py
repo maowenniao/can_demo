@@ -18,7 +18,7 @@ from gimbal_hmi.config_store import SM2924_REFERENCE, AppConfig, GimbalCal, load
 from gimbal_hmi.geometry import gap_mm_from_theta, theta_deg_from_gap
 from gimbal_hmi.link import SerialLink, SimLink, list_serial_ports
 from gimbal_hmi.presence import SERVO_STATIONS, STEPPER_STATIONS, command_block_reason
-from gimbal_hmi.rail import format_counts_per_mm
+from gimbal_hmi.rail import format_counts_per_mm, plan_rail_move
 from gimbal_hmi.script import GimbalFacts, Player, Recorder, ScriptError, format_number, parse_script
 
 NAMES = ("G1", "G2", "G3", "G4")
@@ -188,6 +188,9 @@ class GimbalCard(ttk.Labelframe):
         self.acc_var = tk.StringVar()
         self.speed_var = tk.StringVar()
         self.pulses_var = tk.StringVar()
+        self.target_mm_var = tk.StringVar()
+        self.mm_s_var = tk.StringVar()
+        self.position_var = tk.StringVar(value="当前位置未知")
         self.hint_label = tk.Label(
             step,
             text=PULSE_HINT,
@@ -220,6 +223,28 @@ class GimbalCard(ttk.Labelframe):
         self._inline(step, "加速度", self.acc_var, STEPPER_BG, STEPPER_FG)
         self._inline(step, "速度 RPM", self.speed_var, STEPPER_BG, STEPPER_FG)
         self._inline(step, "脉冲", self.pulses_var, STEPPER_BG, STEPPER_FG)
+        move = tk.Frame(step, bg=STEPPER_BG)
+        move.pack(fill=X, pady=(6, 0))
+        tk.Label(move, text="距零点 mm", bg=STEPPER_BG, fg=STEPPER_FG).pack(side=LEFT)
+        target_entry = ttk.Entry(move, textvariable=self.target_mm_var, width=8)
+        target_entry.pack(side=LEFT, padx=4)
+        self.motion_entries.append(target_entry)
+        tk.Label(move, text="速度 mm/s", bg=STEPPER_BG, fg=STEPPER_FG).pack(side=LEFT)
+        speed_entry = ttk.Entry(move, textvariable=self.mm_s_var, width=8)
+        speed_entry.pack(side=LEFT, padx=4)
+        self.motion_entries.append(speed_entry)
+        move_button = ttk.Button(move, text="运动", command=self.move_to_position, bootstyle="secondary-outline")
+        move_button.pack(side=LEFT, padx=4)
+        self.motion_buttons.append(move_button)
+        self.position_label = tk.Label(
+            step,
+            textvariable=self.position_var,
+            justify="left",
+            anchor="w",
+            bg=STEPPER_BG,
+            fg=STEPPER_FG,
+        )
+        self.position_label.pack(anchor="w", fill=X, pady=(4, 0))
         step_buttons = tk.Frame(step, bg=STEPPER_BG)
         step_buttons.pack(fill=X, pady=(6, 0))
         self._flat_button(step_buttons, "绝对位置", self.send_absolute, 0, 0)
@@ -404,6 +429,55 @@ class GimbalCard(ttk.Labelframe):
             }
         )
 
+    def note_rail_position(self, mm: float) -> None:
+        self.last_rail_mm = mm
+        self.position_var.set(f"当前位置 {format_number(mm)} mm")
+
+    def move_to_position(self) -> None:
+        per_mm = _blank_number(self.cal.counts_per_mm)
+        pulses = _blank_number(self.cal.pulses_per_rev)
+        try:
+            acc = float(self.acc_var.get())
+        except ValueError:
+            acc = None
+        try:
+            direction = int(self.dir_var.get().split()[0])
+        except (ValueError, IndexError):
+            direction = -1
+        planned, reason = plan_rail_move(
+            self.target_mm_var.get(),
+            self.mm_s_var.get(),
+            acc=acc,
+            direction=direction,
+            counts_per_mm_value=None if per_mm is None else float(per_mm),
+            pulses_per_rev=None if pulses is None else float(pulses),
+            homed=self.rail_homed,
+            armed=bool(self.app.armed.get()),
+            platform_state=self.platform_state,
+        )
+        if reason or planned is None:
+            self.status.set(reason or "不能运动到指定位置")
+            return
+        self.app.send_gimbal_config(self.index)
+        if self.app.link is not None and self.app.armed.get():
+            self.app.record_mm(self.index, planned["mm"])
+        self.app.send(
+            {
+                "cmd": "stepper",
+                "gimbal": self.index + 1,
+                "op": "abs_mm",
+                "dir": planned["direction"],
+                "acc": planned["acc"],
+                "speed_rpm": planned["speed_rpm"],
+                "mm": planned["mm"],
+            }
+        )
+        self.note_rail_position(planned["mm"])
+        self.status.set(
+            f"运动到距零点 {format_number(planned['mm'])} mm。"
+            f"转速 {planned['speed_rpm']} RPM，绝对位置寄存器 0xF2。急停仍可用。"
+        )
+
     def send_stop(self) -> None:
         if self.app.link is not None:
             self.app.record_stop(self.index)
@@ -424,6 +498,7 @@ class GimbalCard(ttk.Labelframe):
             return
         if kind == 2 and self.app.link is not None and self.app.armed.get():
             self.rail_homed = True
+            self.note_rail_position(0)
             self.app.record_home(self.index)
         elif kind != 2 and self.app.recorder.recording:
             self.app.script_status.set("右限位回零不写入脚本。HOME 只对应左有限位。")
@@ -836,6 +911,17 @@ class GimbalApp(ttk.Window):
             return
         self.recorder.add_stop([index], self._now_ms())
         self._set_editor(self.recorder.text)
+
+    def record_mm(self, index: int, mm: float) -> None:
+        if not self.recorder.recording or self.player.state in {"running", "paused"}:
+            return
+        reason = self.recorder.add_move([index], rail=mm, servo=None, now_ms=self._now_ms())
+        if reason:
+            self.script_status.set(reason)
+            return
+        self.cards[index].last_rail_mm = mm
+        self._set_editor(self.recorder.text)
+        self.script_status.set(f"已记录导轨 {format_number(mm)} mm。")
 
     def record_pulses(self, index: int, pulses: int) -> None:
         if not self.recorder.recording or self.player.state in {"running", "paused"}:

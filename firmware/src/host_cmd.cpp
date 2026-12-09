@@ -416,6 +416,10 @@ Result handle_line(Runtime& runtime, const std::string& line) {
           result.json = err("bad_motion", "毫米运动需要 mm");
           return result;
         }
+        if (mm < 0 || mm > 2000) {
+          result.json = err("soft_limit", "毫米目标必须在 0–2000。0 是左限位，2000 是右限位");
+          return result;
+        }
         pulses = mm * runtime.gimbal[index].counts_per_mm;
       } else if (op == "abs_rev") {
         double revs = 0;

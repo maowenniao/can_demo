@@ -102,6 +102,38 @@ def test_cards_separate_motors_and_keep_status_visible():
         app.destroy()
 
 
+def test_sim_move_to_specified_position():
+    app = GimbalApp()
+    try:
+        app.connect_sim()
+        app.arm()
+        card = app.cards[0]
+        card.rail_homed = True
+        card.acc_var.set("20")
+        card.target_mm_var.set("30")
+        card.mm_s_var.set("10")
+        card.move_to_position()
+        log = app.log.text.get("1.0", "end")
+        assert '"op": "abs_mm"' in log or '"op":"abs_mm"' in log
+        assert card.position_var.get() == "当前位置 30 mm"
+        assert "0xF2" in card.status.get()
+        assert "请先解锁" not in card.status.get()
+        card.rail_homed = False
+        card.target_mm_var.set("40")
+        card.move_to_position()
+        assert "零点未知" in card.status.get()
+        card.rail_homed = True
+        app.cards[1].show_platform("absent")
+        app.cards[1].rail_homed = True
+        app.cards[1].acc_var.set("20")
+        app.cards[1].target_mm_var.set("30")
+        app.cards[1].mm_s_var.set("10")
+        app.cards[1].move_to_position()
+        assert "未接入" in app.cards[1].status.get()
+    finally:
+        app.destroy()
+
+
 def test_connected_devices_lock_absent_and_fault_cards():
     app = GimbalApp()
     try:

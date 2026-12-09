@@ -180,7 +180,30 @@ class SimLink:
             if not self.armed:
                 self._emit({"evt": "err", "code": "not_armed", "sim": True, "gimbal": gimbal, "msg": "请先解锁"})
                 return
-            self._emit({"evt": "ack", "cmd": "stepper", "op": "abs_mm", "ok": True, "sim": True, "gimbal": gimbal})
+            mm = payload.get("mm")
+            if not isinstance(mm, (int, float)) or isinstance(mm, bool) or mm < 0 or mm > 2000:
+                self._emit(
+                    {
+                        "evt": "err",
+                        "code": "soft_limit",
+                        "sim": True,
+                        "gimbal": gimbal,
+                        "msg": "毫米目标必须在 0–2000。0 是左限位，2000 是右限位",
+                    }
+                )
+                return
+            self._emit(
+                {
+                    "evt": "ack",
+                    "cmd": "stepper",
+                    "op": "abs_mm",
+                    "ok": True,
+                    "sim": True,
+                    "gimbal": gimbal,
+                    "mm": mm,
+                    "speed_rpm": payload.get("speed_rpm"),
+                }
+            )
             return
         if op == "read_arrived":
             self._emit({"evt": "ack", "cmd": "stepper", "op": "read_arrived", "ok": True, "sim": True, "gimbal": gimbal, "arrived": 1})
