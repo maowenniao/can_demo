@@ -17,6 +17,10 @@ l 是臂长，d 是端点到直线的剩余间隙。导程、每毫米计数和 
 
 ## 桌面端
 
+### Linux / macOS
+
+`source .venv/bin/activate` 只适用于 Linux 和 macOS。在 Windows PowerShell 里会报「无法将 source 项识别为 cmdlet」。
+
 ```bash
 cd desktop
 python3 -m venv .venv
@@ -24,6 +28,25 @@ source .venv/bin/activate
 pip install -r requirements.txt
 python -m gimbal_hmi
 ```
+
+### Windows PowerShell
+
+在 `desktop` 目录下：
+
+```powershell
+py -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install -r requirements.txt
+python -m gimbal_hmi
+```
+
+激活成功后，提示符前会出现 `(.venv)`。依赖要在激活之后安装。
+
+若激活提示禁止运行脚本，先运行 `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned`，按 Y 确认后再激活。
+
+若找不到 `py`，第一条改用 `python -m venv .venv`。
+
+命令提示符 cmd 下激活用 `.venv\Scripts\activate.bat`。
 
 没有控制器时点「仿真」，或者什么都不连，直接在卡片里算角度。未连接时下发只留在日志里。同一窗口里有「脚本」页，用来打开、保存和回放 `.gscr`。固件不解释脚本。格式见 `docs/script.md`。
 
