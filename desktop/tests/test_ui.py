@@ -102,6 +102,40 @@ def test_cards_separate_motors_and_keep_status_visible():
         app.destroy()
 
 
+def test_sim_servo_return_zero_sends_angle_zero():
+    app = GimbalApp()
+    try:
+        card = app.cards[0]
+        card.return_servo_zero()
+        assert "未连接" in card.status.get()
+        app.connect_sim()
+        card.return_servo_zero()
+        assert "请先解锁" in card.status.get()
+        app.arm()
+        card.cal.target_reg = "128"
+        card.cal.zero_counts = "1000"
+        card.cal.counts_per_rev = "4096"
+        card.return_servo_zero()
+        assert "请先设置零位" in card.status.get()
+        card.cal.zero_set = True
+        card.return_servo_zero()
+        log = app.log.text.get("1.0", "end")
+        assert '"op": "angle"' in log or '"op":"angle"' in log
+        assert '"theta_deg": 0' in log or '"theta_deg":0' in log
+        assert '"counts": 1000' in log or '"counts":1000' in log
+        assert "2048" not in card.status.get()
+        assert card.theta_var.get() == "0"
+        app.cards[1].show_platform("absent")
+        app.cards[1].cal.target_reg = "128"
+        app.cards[1].cal.zero_counts = "1000"
+        app.cards[1].cal.counts_per_rev = "4096"
+        app.cards[1].cal.zero_set = True
+        app.cards[1].return_servo_zero()
+        assert "未接入" in app.cards[1].status.get()
+    finally:
+        app.destroy()
+
+
 def test_sim_move_to_specified_position():
     app = GimbalApp()
     try:

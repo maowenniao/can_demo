@@ -23,6 +23,58 @@ def gap_mm_from_theta(arm_length_mm: float, theta_deg: float) -> float:
     return arm_length_mm * (1.0 - math.sin(math.radians(theta_deg)))
 
 
+def plan_servo_return_zero(
+    *,
+    connected: bool,
+    armed: bool,
+    platform_state: str,
+    zero_set: bool,
+    target_reg: float | int | None,
+    zero_counts: float | int | None,
+    counts_per_rev: float | int | None,
+) -> tuple[dict | None, str | None]:
+    """回到项目零位 θ = 0°。目标计数就是这一台的 θ0，不使用 2048。
+
+    下发的是已有绝对位置写入。帧里没有转向字段。
+    """
+    if not connected:
+        return None, "未连接，回零位不会下发"
+    if not armed:
+        return None, "请先解锁"
+    if platform_state == "absent":
+        return None, "该平台未接入，不能回零位"
+    if platform_state == "fault":
+        return None, "该平台接线或站号异常，已锁定，不能回零位"
+    reg = _whole_register(target_reg)
+    try:
+        per_rev = None if counts_per_rev is None else float(counts_per_rev)
+    except (TypeError, ValueError):
+        per_rev = None
+    if reg is None or zero_counts is None or per_rev is None or not per_rev > 0:
+        return None, "目标寄存器、θ0 计数或每圈计数未配置，不下发"
+    if not zero_set:
+        return None, "请先设置零位。回零位是运动到 θ = 0°，不是把当前位置写成中位"
+    try:
+        counts = theta_to_counts(0, float(zero_counts), float(counts_per_rev))
+    except (TypeError, ValueError):
+        return None, "目标寄存器、θ0 计数或每圈计数未配置，不下发"
+    if counts < 0 or counts > 65535:
+        return None, "换算后的寄存器值超出 0–65535"
+    return {"theta_deg": 0, "counts": counts, "target_reg": reg}, None
+
+
+def _whole_register(value: float | int | None) -> int | None:
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    if not number.is_integer() or not 0 <= number <= 65535:
+        return None
+    return int(number)
+
+
 def theta_to_counts(
     theta_deg: float,
     zero_counts: float,

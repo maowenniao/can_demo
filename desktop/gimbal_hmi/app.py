@@ -15,7 +15,7 @@ from ttkbootstrap.constants import BOTH, END, LEFT, RIGHT, X
 from ttkbootstrap.widgets.scrolled import ScrolledText
 
 from gimbal_hmi.config_store import SM2924_REFERENCE, AppConfig, GimbalCal, load_config, save_config
-from gimbal_hmi.geometry import gap_mm_from_theta, theta_deg_from_gap
+from gimbal_hmi.geometry import gap_mm_from_theta, plan_servo_return_zero, theta_deg_from_gap
 from gimbal_hmi.link import SerialLink, SimLink, list_serial_ports
 from gimbal_hmi.presence import SERVO_STATIONS, STEPPER_STATIONS, command_block_reason
 from gimbal_hmi.rail import format_counts_per_mm, plan_rail_move
@@ -181,6 +181,10 @@ class GimbalCard(ttk.Labelframe):
         self._flat_button(servo_buttons, "由角度算间隙", self.compute_from_theta, 0, 1)
         self._flat_button(servo_buttons, "下发距离模式", self.send_distance, 1, 0)
         self._flat_button(servo_buttons, "设置零位", self.set_servo_zero, 1, 1)
+        self._flat_button(servo_buttons, "回零位", self.return_servo_zero, 2, 0)
+        tk.Label(servo_buttons, text="回到 θ = 0°", bg=SERVO_BG, fg=SERVO_FG).grid(
+            row=2, column=1, sticky="w", padx=4
+        )
 
         step = self._block(columns, "直线导轨 / 步进", STEPPER_BG, STEPPER_FG)
         step.grid(row=0, column=1, sticky="nsew", padx=(4, 0))
@@ -577,6 +581,31 @@ class GimbalCard(ttk.Labelframe):
         self.app.send({"cmd": "servo", "gimbal": self.index + 1, "op": "set_center"})
         self.cal.zero_set = True
         self.status.set(f"{NAMES[self.index]} 已请求把当前位置设为中位。")
+
+    def return_servo_zero(self) -> None:
+        planned, reason = plan_servo_return_zero(
+            connected=self.app.link is not None,
+            armed=bool(self.app.armed.get()),
+            platform_state=self.platform_state,
+            zero_set=bool(self.cal.zero_set),
+            target_reg=_blank_number(self.cal.target_reg),
+            zero_counts=_blank_number(self.cal.zero_counts),
+            counts_per_rev=_blank_number(self.cal.counts_per_rev),
+        )
+        if reason or planned is None:
+            self.status.set(reason or "不能回零位")
+            return
+        self.app.send_gimbal_config(self.index)
+        if self.app.recorder.recording:
+            self.app.record_servo(self.index, 0)
+        self.app.send({"cmd": "servo", "gimbal": self.index + 1, "op": "angle", "theta_deg": 0})
+        self.last_servo_deg = 0
+        self.theta_var.set("0")
+        self.draw()
+        self.status.set(
+            f"回零位：只动这一台，θ = 0°，目标计数 {planned['counts']}（θ0）。"
+            "只写绝对位置，帧里没有转向。工作角度在顺时针 0–90° 内时，回到 0° 的最短路径是逆时针。急停仍可用。"
+        )
 
 
 class CalibrationDialog(ttk.Toplevel):
