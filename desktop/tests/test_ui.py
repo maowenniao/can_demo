@@ -1,7 +1,9 @@
 import os
 from pathlib import Path
 
-os.environ["GIMBAL_CONFIG_PATH"] = str(Path("/tmp/gimbal-hmi-test-config.json"))
+_config_path = Path("/tmp/gimbal-hmi-test-config.json")
+os.environ["GIMBAL_CONFIG_PATH"] = str(_config_path)
+_config_path.unlink(missing_ok=True)
 
 from gimbal_hmi.app import STEPPER_BG, CalibrationDialog, ConfirmDialog, GimbalApp
 from gimbal_hmi.presence import build_devices_event
@@ -98,6 +100,37 @@ def test_cards_separate_motors_and_keep_status_visible():
         assert "取消" in labels
         assert "OK" not in labels
         confirm.destroy()
+    finally:
+        app.destroy()
+
+
+def test_calibration_read_shows_sim_position_without_overwriting_zero():
+    app = GimbalApp()
+    try:
+        app.connect_sim()
+        dialog = CalibrationDialog(app, app.cards[0])
+        dialog.update()
+        assert "从设备读取" in "\n".join(_texts(dialog))
+        assert "用作 θ0" in "\n".join(_texts(dialog))
+        assert dialog.vars["zero_counts"].get() == ""
+        dialog.read_from_device()
+        report = dialog.read_report.get()
+        assert "模拟" in report
+        assert "1000" in report
+        assert "257" in report
+        assert "0x2A" in report or "42" in report
+        assert "不能从设备自动填入" in report
+        assert dialog.vars["zero_counts"].get() == ""
+        assert str(dialog.use_zero_button.cget("state")) == "normal"
+        dialog.apply_position_as_zero()
+        assert dialog.vars["zero_counts"].get() == "1000"
+        dialog.destroy()
+        app.cards[1].show_platform("absent")
+        blocked = CalibrationDialog(app, app.cards[1])
+        blocked.read_from_device()
+        assert "未接入" in blocked.read_report.get()
+        assert blocked.pending_position is None
+        blocked.destroy()
     finally:
         app.destroy()
 

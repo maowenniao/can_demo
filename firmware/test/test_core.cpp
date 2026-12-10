@@ -255,6 +255,18 @@ int main() {
   }
   expect(stepper_probes == 4 && !saw_servo, "four stepper probes and no invented servo register");
 
+  std::vector<uint8_t> servo_reply = {11, 0x03, 2, 0x03, 0xE8};
+  const uint16_t servo_crc = modbus::crc16(servo_reply.data(), servo_reply.size());
+  servo_reply.push_back(static_cast<uint8_t>(servo_crc & 0xFF));
+  servo_reply.push_back(static_cast<uint8_t>((servo_crc >> 8) & 0xFF));
+  std::vector<uint16_t> words;
+  expect(modbus::parse_read_words(servo_reply.data(), servo_reply.size(), 11, 0x03, words) && words.size() == 1 &&
+             words[0] == 1000,
+         "readback parses one holding register");
+  std::vector<uint8_t> exception_reply = {11, 0x83, 0x02, 0, 0};
+  expect(!modbus::parse_read_words(exception_reply.data(), exception_reply.size(), 11, 0x03, words),
+         "exception is not a value");
+
   hostcmd::Runtime rail;
   rail.gimbal[0].counts_per_mm_set = true;
   rail.gimbal[0].counts_per_mm = 51200.0 / 75.0;

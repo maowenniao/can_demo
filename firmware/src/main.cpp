@@ -9,6 +9,7 @@
 #include "calib.h"
 #include "host_cmd.h"
 #include "json_mini.h"
+#include "modbus_rtu.h"
 
 static hostcmd::Runtime g_runtime;
 static busscan::Scanner g_scan;
@@ -16,6 +17,9 @@ static std::string g_line;
 static std::deque<std::vector<uint8_t>> g_queue;
 static bool g_busy = false;
 static bool g_from_scan = false;
+static bool g_read_pending = false;
+static uint8_t g_read_fc = 0;
+static uint16_t g_read_reg = 0;
 static uint8_t g_inflight_station = 0;
 static uint32_t g_tx_ms = 0;
 static uint32_t g_rx_ms = 0;
@@ -41,10 +45,55 @@ static void rs485_write(const uint8_t* data, size_t length) {
 static void finish_transaction() {
   g_busy = false;
   g_from_scan = false;
+  g_read_pending = false;
   g_inflight_station = 0;
   g_rx_open = false;
   g_rx.clear();
   g_quiet_until = millis() + BOARD_CMD_GAP_MS;
+}
+
+static void remember_read(const std::vector<uint8_t>& request) {
+  g_read_pending = false;
+  if (request.size() < 8 || (request[1] != 0x03 && request[1] != 0x04)) {
+    return;
+  }
+  if (!modbus::crc_ok(request.data(), request.size(), modbus::kCrcLowFirst)) {
+    return;
+  }
+  g_read_pending = true;
+  g_read_fc = request[1];
+  g_read_reg = static_cast<uint16_t>((request[2] << 8) | request[3]);
+}
+
+static void emit_reg_read(bool answered) {
+  if (!g_read_pending) {
+    return;
+  }
+  std::vector<uint16_t> words;
+  const bool parsed = answered && modbus::parse_read_words(g_rx.data(), g_rx.size(), g_inflight_station,
+                                                          g_read_fc, words);
+  Serial.print("{\"evt\":\"reg_read\",\"ok\":");
+  Serial.print(parsed ? "true" : "false");
+  Serial.print(",\"station\":");
+  Serial.print(static_cast<int>(g_inflight_station));
+  Serial.print(",\"fc\":");
+  Serial.print(static_cast<int>(g_read_fc));
+  Serial.print(",\"reg\":");
+  Serial.print(g_read_reg);
+  if (parsed) {
+    Serial.print(",\"values\":[");
+    for (size_t i = 0; i < words.size(); ++i) {
+      if (i != 0) {
+        Serial.print(',');
+      }
+      Serial.print(words[i]);
+    }
+    Serial.println("]}");
+    return;
+  }
+  Serial.print(",\"code\":\"");
+  Serial.print(answered ? "bad_reply" : "modbus_timeout");
+  Serial.println("\",\"msg\":\"这一笔只读没有得到可用数据\"}");
 }
 
 static void emit_scan_event() {
@@ -59,6 +108,11 @@ static void begin_request(const std::vector<uint8_t>& request, bool from_scan) {
   g_busy = true;
   g_from_scan = from_scan;
   g_inflight_station = request.empty() ? 0 : request[0];
+  if (from_scan) {
+    g_read_pending = false;
+  } else {
+    remember_read(request);
+  }
   g_tx_ms = millis();
   g_rx_open = false;
   g_rx.clear();
@@ -119,8 +173,10 @@ static void poll_master() {
         g_queue.push_back(step.frame);
       }
       note_runtime_link(true);
+      emit_reg_read(true);
     } else {
       note_runtime_link(true);
+      emit_reg_read(true);
     }
     finish_transaction();
     return;
@@ -137,9 +193,11 @@ static void poll_master() {
         Serial.println(step.message.c_str());
       }
       note_runtime_link(false);
+      emit_reg_read(false);
     } else {
       note_runtime_link(false);
       Serial.println("{\"evt\":\"err\",\"code\":\"modbus_timeout\",\"msg\":\"这一笔没有等到应答\"}");
+      emit_reg_read(false);
     }
     finish_transaction();
   }

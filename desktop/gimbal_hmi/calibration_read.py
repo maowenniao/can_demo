@@ -1,0 +1,136 @@
+"""标定对话框里哪些项可以从设备只读回来。
+
+地址只来自仓库里的 SM2924BLMB 参考表。没有记载的寄存器不读。
+"""
+
+from __future__ import annotations
+
+from gimbal_hmi.config_store import SM2924_REFERENCE
+
+# 手册：读位置是功能码 0x04、寄存器 0x2A、数量 2。
+STEPPER_POSITION_REG = 0x2A
+STEPPER_POSITION_COUNT = 2
+# 参考表当前位置。未配置 position_reg 时只拿它做只读探测。
+REFERENCE_POSITION_REG = int(SM2924_REFERENCE["position_reg"])
+
+
+def read_block_reason(*, connected: bool, platform_state: str) -> str | None:
+    if not connected:
+        return "未连接，不能从设备读取"
+    if platform_state == "absent":
+        return "该平台未接入，不读取"
+    if platform_state == "fault":
+        return "该平台接线或站号异常，已锁定，不读取"
+    return None
+
+
+def field_notes() -> list[dict]:
+    """每一项能不能自动填进标定格，以及原因。"""
+    return [
+        {
+            "key": "pulses_per_rev",
+            "title": "步进每圈脉冲",
+            "auto": False,
+            "reason": "手册规格是 51200，仓库没有记载可回读的每圈脉冲寄存器",
+        },
+        {
+            "key": "lead_mm",
+            "title": "导程 mm/圈",
+            "auto": False,
+            "reason": "机械参数，已确认为 75 mm/圈，不在设备寄存器里",
+        },
+        {
+            "key": "counts_per_mm",
+            "title": "counts/mm",
+            "auto": False,
+            "reason": "由每圈脉冲除以导程算出，不是设备里的寄存器",
+        },
+        {
+            "key": "servo_station",
+            "title": "舵机站号",
+            "auto": False,
+            "reason": "本仓库的 SM2924BLMB 参考表没有 ID 寄存器。站号是总线地址，空着沿用 11–14",
+        },
+        {
+            "key": "zero_counts",
+            "title": "θ0 计数",
+            "auto": False,
+            "reason": "当前位置只有在摇臂已停在项目零位时才等于 θ0。读到后要再点「用作 θ0」并确认，不会自动覆盖",
+        },
+        {
+            "key": "counts_per_rev",
+            "title": "舵机每圈计数",
+            "auto": False,
+            "reason": "规格值。参考表没有每圈计数寄存器，官网 4096 仍要点按钮填入",
+        },
+        {
+            "key": "target_reg",
+            "title": "目标位置寄存器",
+            "auto": False,
+            "reason": "这一格存的是地址，不是设备里的数值。地址只能从参考表载入",
+        },
+        {
+            "key": "torque_reg",
+            "title": "扭矩寄存器",
+            "auto": False,
+            "reason": "这一格存的是地址，不是设备里的数值。地址只能从参考表载入",
+        },
+        {
+            "key": "position_reg",
+            "title": "当前位置寄存器",
+            "auto": False,
+            "reason": "这一格存的是地址。未填写时会用参考表 257 做只读探测，但不会自动写入这一格",
+        },
+        {
+            "key": "lock_reg",
+            "title": "锁标志寄存器",
+            "auto": False,
+            "reason": "这一格存的是地址，不是设备里的数值。地址只能从参考表载入",
+        },
+        {
+            "key": "fault_reset_reg",
+            "title": "故障复位寄存器",
+            "auto": False,
+            "reason": "这一格存的是地址，不是设备里的数值。地址只能从参考表载入",
+        },
+    ]
+
+
+def servo_position_probe(position_reg_text: str) -> dict:
+    text = (position_reg_text or "").strip()
+    if text:
+        try:
+            reg = int(text, 0)
+        except ValueError:
+            reg = None
+        if reg is not None and 0 <= reg <= 65535:
+            return {
+                "reg": reg,
+                "fc": 3,
+                "count": 1,
+                "reference": False,
+                "source": f"已配置的当前位置寄存器 {reg}，功能码 0x03",
+            }
+    return {
+        "reg": REFERENCE_POSITION_REG,
+        "fc": 3,
+        "count": 1,
+        "reference": True,
+        "source": "SM2924BLMB 参考表地址 257，功能码 0x03，待 C002 核对",
+    }
+
+
+def stepper_position_probe() -> dict:
+    return {
+        "reg": STEPPER_POSITION_REG,
+        "fc": 4,
+        "count": STEPPER_POSITION_COUNT,
+        "source": "手册读位置 0x2A，功能码 0x04，数量 2。高字在前，与绝对位置帧的字节序相同。不能填入每圈脉冲、导程或 counts/mm",
+    }
+
+
+def notes_text() -> str:
+    lines = ["这些项不能从设备自动填入："]
+    for item in field_notes():
+        lines.append(f"- {item['title']}：{item['reason']}")
+    return "\n".join(lines)

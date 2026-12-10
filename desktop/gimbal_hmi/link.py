@@ -246,6 +246,19 @@ class SimLink:
                 }
             )
             return
+        if op == "read_pos":
+            self._emit(
+                {
+                    "evt": "reg_read",
+                    "ok": True,
+                    "sim": True,
+                    "gimbal": gimbal,
+                    "station": gimbal,
+                    "fc": 4,
+                    "reg": 0x2A,
+                    "values": [0, 0],
+                }
+            )
         self._emit({"evt": "ack", "cmd": "stepper", "ok": True, "sim": True, "op": op, "gimbal": gimbal})
 
     def _servo(self, payload: dict) -> None:
@@ -282,6 +295,21 @@ class SimLink:
                     "sim": True,
                     "gimbal": gimbal,
                     "position": position,
+                }
+            )
+            shown = 1000 if position is None else int(position)
+            reg = int(payload.get("reg", 0))
+            station = self.servo_station[gimbal - 1] if 1 <= gimbal <= 4 else 0
+            self._emit(
+                {
+                    "evt": "reg_read",
+                    "ok": True,
+                    "sim": True,
+                    "gimbal": gimbal,
+                    "station": station,
+                    "fc": 3,
+                    "reg": reg,
+                    "values": [shown & 0xFFFF],
                 }
             )
             return

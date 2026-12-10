@@ -14,6 +14,12 @@ import ttkbootstrap as ttk
 from ttkbootstrap.constants import BOTH, END, LEFT, RIGHT, X
 from ttkbootstrap.widgets.scrolled import ScrolledText
 
+from gimbal_hmi.calibration_read import (
+    notes_text,
+    read_block_reason,
+    servo_position_probe,
+    stepper_position_probe,
+)
 from gimbal_hmi.config_store import SM2924_REFERENCE, AppConfig, GimbalCal, load_config, save_config
 from gimbal_hmi.geometry import gap_mm_from_theta, plan_servo_return_zero, theta_deg_from_gap
 from gimbal_hmi.link import SerialLink, SimLink, list_serial_ports
@@ -673,9 +679,23 @@ class CalibrationDialog(ttk.Toplevel):
             servo, text="载入 SM2924BLMB 工作参考表（待实机核对）", command=self.fill_reference, bootstyle="link"
         ).pack(anchor="w")
         ttk.Label(frame, text=SM2924_REFERENCE["source"], wraplength=480).pack(anchor="w", pady=6)
+        read_row = ttk.Frame(frame)
+        read_row.pack(fill=X, pady=(4, 0))
+        ttk.Button(read_row, text="从设备读取", command=self.read_from_device).pack(side=LEFT)
+        self.use_zero_button = ttk.Button(read_row, text="用作 θ0", command=self.use_as_zero, state="disabled")
+        self.use_zero_button.pack(side=LEFT, padx=8)
+        self.read_report = tk.StringVar(value="尚未读取。\n" + notes_text())
+        ttk.Label(frame, textvariable=self.read_report, wraplength=480, justify="left").pack(anchor="w", pady=6)
         ttk.Button(frame, text="保存", command=self.save, bootstyle="success").pack(anchor="e", pady=8)
+        self.pending_position: int | None = None
+        self._servo_probe = servo_position_probe("")
+        self._stepper_probe = stepper_position_probe()
+        self._waiting: set[str] = set()
+        self._read_lines: dict[str, str] = {}
+        self._token = 0
+        self.protocol("WM_DELETE_WINDOW", self._close)
         self.update_idletasks()
-        self.geometry(f"{max(540, self.winfo_reqwidth())}x{self.winfo_reqheight()}")
+        self.geometry(f"{max(560, self.winfo_reqwidth())}x{self.winfo_reqheight()}")
 
     def _section(self, parent, title: str, bg: str, fg: str) -> tk.Frame:
         block = tk.Frame(parent, bg=bg, padx=10, pady=8)
@@ -729,7 +749,140 @@ class CalibrationDialog(ttk.Toplevel):
         save_config(self.app.config)
         self.app.send_gimbal_config(self.card.index)
         self.card.status.set("标定已保存。仍然为空的项不会参与下发。")
+        self._close()
+
+    def _close(self) -> None:
+        self._token += 1
+        self._waiting.clear()
+        if getattr(self.app, "reg_read_listener", None) is self._on_reg_read:
+            self.app.reg_read_listener = None
         self.destroy()
+
+    def _read_timeout(self, token: int) -> None:
+        try:
+            alive = self.winfo_exists()
+        except tk.TclError:
+            return
+        if not alive or token != self._token or not self._waiting:
+            return
+        for kind in list(self._waiting):
+            self._read_lines[kind] = "没有等到应答"
+        self._waiting.clear()
+        self._render_report()
+
+    def read_from_device(self) -> None:
+        reason = read_block_reason(
+            connected=self.app.link is not None,
+            platform_state=self.card.platform_state,
+        )
+        if reason:
+            self.pending_position = None
+            self.use_zero_button.configure(state="disabled")
+            self.read_report.set(reason + "\n" + notes_text())
+            return
+        self.pending_position = None
+        self.use_zero_button.configure(state="disabled")
+        self._servo_probe = servo_position_probe(self.vars["position_reg"].get())
+        self._stepper_probe = stepper_position_probe()
+        self._waiting = {"servo", "stepper"}
+        self._read_lines = {}
+        self._token += 1
+        token = self._token
+        self.app.reg_read_listener = self._on_reg_read
+        self.read_report.set("正在只读这一台，不写寄存器。\n" + notes_text())
+        self.app.send(
+            {
+                "cmd": "servo",
+                "gimbal": self.card.index + 1,
+                "op": "read",
+                "reg": self._servo_probe["reg"],
+                "count": self._servo_probe["count"],
+            }
+        )
+        self.app.send({"cmd": "stepper", "gimbal": self.card.index + 1, "op": "read_pos"})
+        self.after(1500, lambda mark=token: self._read_timeout(mark))
+
+    def _on_reg_read(self, event: dict) -> None:
+        if event.get("evt") == "err":
+            code = str(event.get("code") or "")
+            if code == "scan_busy":
+                self._waiting.clear()
+                self.read_report.set("正在扫描总线，这一笔先不发。读取不写寄存器，也不需要解锁。\n" + notes_text())
+            return
+        if event.get("evt") != "reg_read":
+            return
+        try:
+            reg = int(event.get("reg"))
+            function = int(event.get("fc"))
+        except (TypeError, ValueError):
+            return
+        kind = None
+        if function == self._servo_probe["fc"] and reg == self._servo_probe["reg"]:
+            kind = "servo"
+        elif function == self._stepper_probe["fc"] and reg == self._stepper_probe["reg"]:
+            kind = "stepper"
+        if kind is None or kind not in self._waiting:
+            return
+        self._waiting.discard(kind)
+        sim = "模拟。" if event.get("sim") else ""
+        if not event.get("ok"):
+            self._read_lines[kind] = f"{sim}读不到：{event.get('msg') or event.get('code') or '没有数据'}"
+        elif kind == "servo":
+            values = event.get("values") or []
+            if not values:
+                self._read_lines[kind] = f"{sim}应答里没有当前位置"
+            else:
+                self.pending_position = int(values[0])
+                self.use_zero_button.configure(state="normal")
+                self._read_lines[kind] = (
+                    f"{sim}当前位置 {self.pending_position}。{self._servo_probe['source']}。"
+                    "还没有写入 θ0。"
+                )
+        else:
+            values = event.get("values") or []
+            combined = None
+            if len(values) >= 2:
+                combined = (int(values[0]) << 16) | int(values[1])
+            shown = "、".join(str(int(item)) for item in values) if values else "无"
+            extra = f"，高字在前拼成 {combined}" if combined is not None else ""
+            self._read_lines[kind] = f"{sim}步进位置字 {shown}{extra}。{self._stepper_probe['source']}。"
+        self._render_report()
+
+    def _render_report(self) -> None:
+        lines = []
+        if "servo" in self._read_lines:
+            lines.append(self._read_lines["servo"])
+        elif "servo" in self._waiting:
+            lines.append("当前位置还在等应答。")
+        if "stepper" in self._read_lines:
+            lines.append(self._read_lines["stepper"])
+        elif "stepper" in self._waiting:
+            lines.append("步进位置还在等应答。")
+        lines.append(notes_text())
+        self.read_report.set("\n".join(lines))
+
+    def use_as_zero(self) -> None:
+        if self.pending_position is None:
+            self.read_report.set("还没有读到当前位置，不能当作 θ0。\n" + notes_text())
+            return
+        agreed = ConfirmDialog.ask(
+            self,
+            "用作 θ0",
+            "确认摇臂已经停在项目零位？只有这时，读到的当前位置才能填入 θ0。"
+            "点确定只填入这一格，还不会写入配置，需要再点保存。",
+        )
+        if not agreed:
+            return
+        self.vars["zero_counts"].set(str(self.pending_position))
+        self.read_report.set(
+            f"已把当前位置 {self.pending_position} 填入 θ0。尚未保存。\n" + notes_text()
+        )
+
+    def apply_position_as_zero(self) -> None:
+        """测试用：确认之后才会走的那一步。"""
+        if self.pending_position is None:
+            return
+        self.vars["zero_counts"].set(str(self.pending_position))
 
 
 class GimbalApp(ttk.Window):
@@ -1191,6 +1344,7 @@ class GimbalApp(ttk.Window):
         widget.insert(END, text + "\n")
         widget.see(END)
         self._observe_devices(text)
+        self._observe_reg_read(text)
         self._feed_player(text)
         if "请先设置零位" in text or "只校准这一台" in text:
             for index, name in enumerate(NAMES):
@@ -1220,6 +1374,20 @@ class GimbalApp(ttk.Window):
             self._write_log(text)
         else:
             self.after(0, lambda value=text: self._write_log(value))
+
+    def _observe_reg_read(self, text: str) -> None:
+        raw = text.strip()
+        if raw.startswith(">> ") or not raw.startswith("{"):
+            return
+        try:
+            event = json.loads(raw)
+        except json.JSONDecodeError:
+            return
+        if not isinstance(event, dict) or event.get("evt") not in {"reg_read", "err"}:
+            return
+        listener = getattr(self, "reg_read_listener", None)
+        if listener is not None:
+            listener(event)
 
     def _observe_devices(self, text: str) -> None:
         raw = text.strip()

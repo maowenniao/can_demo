@@ -95,4 +95,24 @@ bool crc_ok(const uint8_t* frame, size_t length, CrcOrder order) {
   return frame[length - 2] == lo && frame[length - 1] == hi;
 }
 
+bool parse_read_words(const uint8_t* frame, size_t length, uint8_t station, uint8_t function,
+                      std::vector<uint16_t>& words) {
+  words.clear();
+  if (!crc_ok(frame, length, kCrcLowFirst) || length < 5 || frame[0] != station) {
+    return false;
+  }
+  if (frame[1] != function) {
+    return false;
+  }
+  const uint8_t nbytes = frame[2];
+  if ((nbytes % 2) != 0 || length != static_cast<size_t>(nbytes) + 5) {
+    return false;
+  }
+  for (uint8_t offset = 0; offset < nbytes; offset = static_cast<uint8_t>(offset + 2)) {
+    const uint16_t word = static_cast<uint16_t>((frame[3 + offset] << 8) | frame[4 + offset]);
+    words.push_back(word);
+  }
+  return true;
+}
+
 }  // namespace modbus

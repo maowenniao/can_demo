@@ -58,6 +58,15 @@
 
 `devices.stations` 里每个站还有 `role`（`stepper` 或 `servo`）、`gimbal` 和 `state`（`online`、`offline`、`unknown`、`unconfigured`）。舵机项带 `reg`，未配置时为 null。`probe.stepper_reg` 的 47 就是 `0x2F`。
 
+只读应答如果对得上刚发出的功能码 0x03 或 0x04，会再给一行数值，不改变原来的 `modbus_rx` 十六进制。扫描期间的探测不走这一行。
+
+```json
+{"evt":"reg_read","ok":true,"station":11,"fc":3,"reg":257,"values":[1000]}
+{"evt":"reg_read","ok":false,"station":1,"fc":4,"reg":42,"code":"modbus_timeout","msg":"这一笔只读没有得到可用数据"}
+```
+
+`values` 里每个数是一个寄存器，高字节在前。`reg` 42 就是步进位置 `0x2A`。这只是把应答里的数交回桌面，不写任何寄存器，也不要求先解锁。
+
 `adu` 是已经带 CRC 的 Modbus 帧。步进绝对位置是功能码 0x10、寄存器 0x00F2。立即停止是功能码 0x06、寄存器 0x00FC、数据 0x0001。使能是寄存器 0x00FA，数据 0 为使能。读位置是功能码 0x04、寄存器 0x002A、数量 2。舵机读是功能码 0x03。
 
 应答超时 100 ms 写在 `board_config.h`，那是主站放弃等待的上限，手册没有这个数。

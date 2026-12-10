@@ -22,4 +22,8 @@ std::vector<uint8_t> write_multiple(uint8_t station, uint16_t reg, const uint8_t
 
 bool crc_ok(const uint8_t* frame, size_t length, CrcOrder order);
 
+// 解析功能码 0x03/0x04 的应答。每个寄存器按高字节在前。异常帧或 CRC 不对则失败。
+bool parse_read_words(const uint8_t* frame, size_t length, uint8_t station, uint8_t function,
+                      std::vector<uint16_t>& words);
+
 }  // namespace modbus
