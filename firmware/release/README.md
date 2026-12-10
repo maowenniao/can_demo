@@ -4,12 +4,12 @@
 
 | 项 | 值 |
 | --- | --- |
-| 源码 commit | `3576f33067fe468616595194a51754c163a37405` |
-| 短 SHA | `3576f33` |
+| 源码 commit | `d9b6b6f965f7ac57dab48e5739ad481ec220e4d6` |
+| 短 SHA | `d9b6b6f` |
 | 编译命令 | `pio run -e esp32-s3-rs485-can` |
-| 编译日期 | 2026-12-09（firmware.bin 生成于 15:13 UTC） |
+| 编译日期 | 2026-12-10（firmware.bin 生成于 10:28 UTC） |
 
-`main` 在打包时仍停在这次提交，固件源码没有再改，因此沿用该次编译产物，没有重新编译。
+这次相对 `3576f33` 只增加了只读应答的数值回传，运动指令没有改。
 
 ## 文件
 
@@ -17,8 +17,8 @@
 | --- | ---: | --- |
 | `bootloader.bin` | 20096 | `57be7946f0ada18ae40cb1fa1e6794ac903bd97ccc0de06e0291fd2a93431e84` |
 | `partitions.bin` | 3072 | `1d9cca96de0fe07ad7fc0648b9878ddecd9ce565e38b589ad20fea698ed4c80c` |
-| `firmware.bin` | 589152 | `d4edc42419bdaa288d40df3ddfdc6c563c3beb9a185a11a60efd30edef884602` |
-| `gimbal-firmware-3576f33.zip` | 336580 | `c5028d00b0d973d7ccb91ddd7d9fdcca28729704fac185d5b55122c98891f534` |
+| `firmware.bin` | 590416 | `e592a583bee9b0c6a6c0a2405b941388e95bb9f68bac6b698e7bc01d982be6bd` |
+| `gimbal-firmware-d9b6b6f.zip` | 337449 | `c584ab8d2924b14921e933d0d05f38ba7679be5accfca112c26004db6332e071` |
 
 zip 里只有上面三个 bin，解压后在该目录烧录即可。
 
