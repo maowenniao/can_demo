@@ -1,4 +1,15 @@
-from gimbal_hmi.rail import HANDBOOK_COUNTS_PER_REV, LEAD_MM_PER_REV, counts_per_mm, plan_rail_move
+from fractions import Fraction
+
+from gimbal_hmi.config_store import GimbalCal, ensure_rail_defaults
+from gimbal_hmi.rail import (
+    HANDBOOK_COUNTS_PER_REV,
+    LEAD_MM_PER_REV,
+    MOTOR_REVS_PER_SCREW_REV,
+    counts_per_mm,
+    format_counts_per_mm,
+    plan_rail_move,
+    rpm_from_mm_s,
+)
 
 RATIO = counts_per_mm(HANDBOOK_COUNTS_PER_REV, LEAD_MM_PER_REV)
 
@@ -17,19 +28,38 @@ def _plan(mm: str, speed: str = "10", **overrides):
     return plan_rail_move(mm, speed, **args)
 
 
+def test_belt_ratio_keeps_lead_75_and_exact_fraction():
+    assert LEAD_MM_PER_REV == 75
+    assert MOTOR_REVS_PER_SCREW_REV == 2.5
+    assert HANDBOOK_COUNTS_PER_REV == 51200
+    assert Fraction(51200) * Fraction("2.5") / Fraction(75) == Fraction(5120, 3)
+    ratio = counts_per_mm(51200, 75)
+    assert ratio == 51200 / 30
+    assert format_counts_per_mm(51200, 75) != "1707"
+    assert format_counts_per_mm(51200, 75) != "1706"
+    assert "1706.666" in format_counts_per_mm(51200, 75)
+    assert rpm_from_mm_s(10) == 20
+    kept = GimbalCal(lead_mm="75", pulses_per_rev="51200", counts_per_mm=format(51200 / 75, ".16g"))
+    ensure_rail_defaults(kept)
+    assert abs(float(kept.counts_per_mm) - (51200 / 75)) < 1e-6
+    fresh = GimbalCal(lead_mm="75", pulses_per_rev="51200", counts_per_mm="")
+    ensure_rail_defaults(fresh)
+    assert abs(float(fresh.counts_per_mm) - (51200 / 30)) < 1e-9
+
+
 def test_move_converts_mm_with_existing_ratio_and_speed():
     planned, reason = _plan("30", "10")
     assert reason is None
     assert planned is not None
     assert planned["mm"] == 30
-    assert planned["speed_rpm"] == 8
-    assert planned["counts"] == 30 * (51200 / 75)
-    assert planned["counts"] == 20480
+    assert planned["speed_rpm"] == 20
+    assert planned["counts"] == 30 * (51200 / 30)
+    assert planned["counts"] == 51200
     decimal, decimal_reason = _plan("30.5", "2.5")
     assert decimal_reason is None
     assert decimal is not None
     assert decimal["mm"] == 30.5
-    assert decimal["speed_rpm"] == 2
+    assert decimal["speed_rpm"] == 5
 
 
 def test_move_rejects_non_numeric_and_out_of_travel():

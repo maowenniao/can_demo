@@ -1,7 +1,8 @@
 """直线导轨换算。
 
-导程 75 mm/圈由 Chong 于 2026-12-07 确认。电机到丝杠的减速比没有说明，按 1:1。
-若实际有减速，导程和转速都要改。每圈计数沿用界面里已有的手册值 51200，不另设细分。
+导程 75 mm/圈是丝杆一圈，Chong 于 2026-12-07 确认，不改成 30。
+2026-12-11 确认同步带：小齿轮在电机上，大齿轮在丝杆上，传动比 2.5。
+电机转 2.5 圈，丝杆转 1 圈。51200 计数仍是电机 1 圈。
 """
 
 from __future__ import annotations
@@ -11,16 +12,30 @@ from fractions import Fraction
 
 LEAD_MM_PER_REV = 75
 HANDBOOK_COUNTS_PER_REV = 51200
+# 电机转几圈，丝杆转 1 圈。Chong 2026-12-11 确认。
+MOTOR_REVS_PER_SCREW_REV = 2.5
 RAIL_MIN_MM = 0.0
 RAIL_MAX_MM = 2000.0
-# 减速比未说明，按 1:1。若有减速需改。
-ASSUMED_REDUCTION = "1:1"
 
 
-def counts_per_mm(pulses_per_rev: float, lead_mm_per_rev: float = LEAD_MM_PER_REV) -> float:
-    if pulses_per_rev <= 0 or lead_mm_per_rev <= 0:
+def rail_mm_per_motor_rev(
+    lead_mm_per_rev: float = LEAD_MM_PER_REV,
+    motor_revs_per_screw_rev: float = MOTOR_REVS_PER_SCREW_REV,
+) -> float:
+    """丝杆导程除以减速比。75 / 2.5 = 30 mm，是电机转一圈时导轨走过的距离。"""
+    if lead_mm_per_rev <= 0 or motor_revs_per_screw_rev <= 0:
+        raise ValueError("导程和减速比必须大于 0")
+    return lead_mm_per_rev / motor_revs_per_screw_rev
+
+
+def counts_per_mm(
+    pulses_per_rev: float,
+    lead_mm_per_rev: float = LEAD_MM_PER_REV,
+    motor_revs_per_screw_rev: float = MOTOR_REVS_PER_SCREW_REV,
+) -> float:
+    if pulses_per_rev <= 0:
         raise ValueError("每圈脉冲和导程必须大于 0")
-    return pulses_per_rev / lead_mm_per_rev
+    return pulses_per_rev / rail_mm_per_motor_rev(lead_mm_per_rev, motor_revs_per_screw_rev)
 
 
 def rpm_from_mm_s(
@@ -29,11 +44,12 @@ def rpm_from_mm_s(
     counts_per_mm_value: float | None = None,
     counts_per_rev: float | None = None,
     lead_mm_per_rev: float = LEAD_MM_PER_REV,
+    motor_revs_per_screw_rev: float = MOTOR_REVS_PER_SCREW_REV,
 ) -> float:
-    """mm/s 到电机 RPM。1:1 时 RPM = mm/s / 导程 * 60 = mm/s * 0.8（导程 75）。
+    """mm/s 到电机 RPM。导程 75、减速比 2.5 时，电机每圈 30 mm，RPM = mm/s × 2。
 
-    若同时有 counts/mm 和每圈计数，则 RPM = mm/s * counts_per_mm * 60 / counts_per_rev。
-    在 counts/mm = 每圈计数 / 75 时，两式相同。
+    若同时有 counts/mm 和每圈计数，则 RPM = mm/s × counts_per_mm × 60 / 每圈计数。
+    在 counts/mm = 51200 / 30 时，两式相同。
     """
     if (
         counts_per_mm_value is not None
@@ -42,7 +58,7 @@ def rpm_from_mm_s(
         and counts_per_rev > 0
     ):
         return mm_per_s * counts_per_mm_value * 60.0 / counts_per_rev
-    return mm_per_s * 60.0 / lead_mm_per_rev
+    return mm_per_s * 60.0 / rail_mm_per_motor_rev(lead_mm_per_rev, motor_revs_per_screw_rev)
 
 
 def bus_rpm(exact_rpm: float) -> int:
@@ -50,14 +66,18 @@ def bus_rpm(exact_rpm: float) -> int:
     return int(round(exact_rpm))
 
 
-def format_counts_per_mm(pulses_per_rev: float, lead_mm_per_rev: float) -> str:
-    """给界面看的比值。51200/75 保持为 2048/3 的浮点，不收成 682 或 683。"""
-    ratio = Fraction(str(pulses_per_rev)) / Fraction(str(lead_mm_per_rev))
+def format_counts_per_mm(
+    pulses_per_rev: float,
+    lead_mm_per_rev: float,
+    motor_revs_per_screw_rev: float = MOTOR_REVS_PER_SCREW_REV,
+) -> str:
+    """给界面看的比值。51200 / 30 保持为 5120/3，不收成 1707 或 1706。"""
+    ratio = Fraction(str(pulses_per_rev)) * Fraction(str(motor_revs_per_screw_rev)) / Fraction(str(lead_mm_per_rev))
     return format(float(ratio), ".16g")
 
 
 def handbook_counts_per_mm() -> float:
-    return counts_per_mm(HANDBOOK_COUNTS_PER_REV, LEAD_MM_PER_REV)
+    return counts_per_mm(HANDBOOK_COUNTS_PER_REV, LEAD_MM_PER_REV, MOTOR_REVS_PER_SCREW_REV)
 
 
 def plan_rail_move(
@@ -72,9 +92,9 @@ def plan_rail_move(
     armed: bool,
     platform_state: str,
 ) -> tuple[dict | None, str | None]:
-    """把「运动到距零点多少毫米」收成现有的 abs_mm。不新编减速比或寄存器。
+    """把「运动到距零点多少毫米」收成现有的 abs_mm。减速比用已确认的 2.5，不另编寄存器。
 
-    速度用 rpm_from_mm_s。导程 75 mm/圈、1:1 时就是 mm/s × 0.8。
+    速度用 rpm_from_mm_s。导程 75 mm/圈、减速比 2.5 时就是 mm/s × 2。
     行程 0–2000 mm 先在这里挡住；固件对 abs_mm 还有同一段软限位。
     """
     if platform_state == "absent":
@@ -98,9 +118,9 @@ def plan_rail_move(
     try:
         mm_per_s = float(str(mm_per_s_text).strip())
     except (TypeError, ValueError):
-        return None, "速度 mm/s 需要是数字。导程 75 mm/圈时 RPM = mm/s × 0.8"
+        return None, "速度 mm/s 需要是数字。导程 75 mm/圈、减速比 2.5 时 RPM = mm/s × 2"
     if not math.isfinite(mm_per_s):
-        return None, "速度 mm/s 需要是数字。导程 75 mm/圈时 RPM = mm/s × 0.8"
+        return None, "速度 mm/s 需要是数字。导程 75 mm/圈、减速比 2.5 时 RPM = mm/s × 2"
     if mm_per_s < 0:
         return None, "速度 mm/s 不能为负"
     speed = bus_rpm(

@@ -88,9 +88,10 @@ def test_cards_separate_motors_and_keep_status_visible():
         assert "摇臂 / 舵机" in body
         assert dialog.vars["lead_mm"].get() == "75"
         assert dialog.vars["pulses_per_rev"].get() == "51200"
-        assert abs(float(dialog.vars["counts_per_mm"].get()) - (51200 / 75)) < 1e-9
+        assert abs(float(dialog.vars["counts_per_mm"].get()) - (51200 / 30)) < 1e-9
         assert "导程 75 mm/圈" in card.rail_var.get()
-        assert "682.666" in card.rail_var.get()
+        assert "减速比 2.5" in card.rail_var.get()
+        assert "1706.666" in card.rail_var.get()
         assert dialog.vars["target_reg"].get() == ""
         assert dialog.winfo_height() + 8 >= dialog.winfo_reqheight()
         dialog.destroy()

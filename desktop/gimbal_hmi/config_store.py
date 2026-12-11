@@ -57,9 +57,9 @@ def config_path() -> Path:
 
 
 def ensure_rail_defaults(cal: GimbalCal) -> None:
-    """空的导程和每圈脉冲用已确认的 75 mm/圈与手册 51200。counts/mm 空着时按两者相除。
+    """空的导程和每圈脉冲用丝杆 75 mm/圈与手册 51200。counts/mm 空着时按减速比 2.5 计算。
 
-    操作者已经写下的 counts/mm 保留，不在这里覆盖。
+    操作者已经写下的 counts/mm 保留，不在这里覆盖。旧的 51200/75 也会留下来。
     """
     from gimbal_hmi.rail import LEAD_MM_PER_REV, HANDBOOK_COUNTS_PER_REV, format_counts_per_mm
 

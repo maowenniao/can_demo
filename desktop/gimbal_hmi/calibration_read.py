@@ -43,7 +43,7 @@ def field_notes() -> list[dict]:
             "key": "counts_per_mm",
             "title": "counts/mm",
             "auto": False,
-            "reason": "由每圈脉冲除以导程算出，不是设备里的寄存器",
+            "reason": "由每圈脉冲、丝杆导程 75 mm/圈和减速比 2.5 算出，不是设备里的寄存器",
         },
         {
             "key": "servo_station",

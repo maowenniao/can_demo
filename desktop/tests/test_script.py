@@ -87,14 +87,14 @@ def test_lead_75_converts_speed_and_accepts_rail_move():
     assert LEAD_MM_PER_REV == 75
     assert HANDBOOK_COUNTS_PER_REV == 51200
     ratio = counts_per_mm(51200, 75)
-    assert Fraction(51200, 75) == Fraction(2048, 3)
-    assert ratio == 51200 / 75
-    assert rpm_from_mm_s(10) == 8
+    assert Fraction(51200) * Fraction("2.5") / Fraction(75) == Fraction(5120, 3)
+    assert ratio == 51200 / 30
+    assert rpm_from_mm_s(10) == 20
     from gimbal_hmi.rail import bus_rpm
 
     converted = rpm_from_mm_s(10, counts_per_mm_value=ratio, counts_per_rev=51200)
-    assert abs(converted - 8) < 1e-9
-    assert bus_rpm(converted) == 8
+    assert abs(converted - 20) < 1e-9
+    assert bus_rpm(converted) == 20
     script = parse_script("gscr 1\nset rail_speed 10\nHOME G1\nMOVE G1 rail=100\n")
     facts = _facts(counts_per_mm=ratio, pulses_per_rev=51200, rail_homed=False, speed_rpm=100, accel=20)
     assert preflight(script, facts, connected=True, armed=True) is None
@@ -108,7 +108,7 @@ def test_lead_75_converts_speed_and_accepts_rail_move():
     move = next(item for item in sent if item.get("op") == "abs_mm")
     assert move["gimbal"] == 1
     assert move["mm"] == 100
-    assert move["speed_rpm"] == 8
+    assert move["speed_rpm"] == 20
     assert all(item.get("gimbal") == 1 for item in sent)
 
 
