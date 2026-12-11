@@ -1,6 +1,6 @@
 """标定对话框里哪些项可以从设备只读回来。
 
-地址只来自仓库里的 SM2924BLMB 参考表。没有记载的寄存器不读。
+寄存器地址来自 2026-12-11 的实机内存表。没有记载的寄存器不读。
 """
 
 from __future__ import annotations
@@ -10,7 +10,7 @@ from gimbal_hmi.config_store import SM2924_REFERENCE
 # 手册：读位置是功能码 0x04、寄存器 0x2A、数量 2。
 STEPPER_POSITION_REG = 0x2A
 STEPPER_POSITION_COUNT = 2
-# 参考表当前位置。未配置 position_reg 时只拿它做只读探测。
+# 实机内存表的当前位置。未配置 position_reg 时只拿它做只读探测。
 REFERENCE_POSITION_REG = int(SM2924_REFERENCE["position_reg"])
 
 
@@ -49,7 +49,7 @@ def field_notes() -> list[dict]:
             "key": "servo_station",
             "title": "舵机站号",
             "auto": False,
-            "reason": "本仓库的 SM2924BLMB 参考表没有 ID 寄存器。站号是总线地址，空着沿用 11–14",
+            "reason": "内存表地址 10 是 ID。这一格是总线站号，G1–G4 默认 11–14。读取不会把 ID 数值写入这一格",
         },
         {
             "key": "zero_counts",
@@ -61,37 +61,37 @@ def field_notes() -> list[dict]:
             "key": "counts_per_rev",
             "title": "舵机每圈计数",
             "auto": False,
-            "reason": "规格值。参考表没有每圈计数寄存器，官网 4096 仍要点按钮填入",
+            "reason": "角度限制地址 13/14 为 0–4095，角度分辨率地址 403 为 1，默认每圈 4096。读取不会改写这一格",
         },
         {
             "key": "target_reg",
             "title": "目标位置寄存器",
             "auto": False,
-            "reason": "这一格存的是地址，不是设备里的数值。地址只能从参考表载入",
+            "reason": "这一格存的是地址。实机内存表确认 128。空白配置会填入该地址，读取不会改写它",
         },
         {
             "key": "torque_reg",
             "title": "扭矩寄存器",
             "auto": False,
-            "reason": "这一格存的是地址，不是设备里的数值。地址只能从参考表载入",
+            "reason": "这一格存的是地址。实机内存表确认 129。空白配置会填入该地址，读取不会改写它",
         },
         {
             "key": "position_reg",
             "title": "当前位置寄存器",
             "auto": False,
-            "reason": "这一格存的是地址。未填写时会用参考表 257 做只读探测，但不会自动写入这一格",
+            "reason": "这一格存的是地址。实机内存表确认 257。空白配置会填入该地址，读取不会改写它",
         },
         {
             "key": "lock_reg",
             "title": "锁标志寄存器",
             "auto": False,
-            "reason": "这一格存的是地址，不是设备里的数值。地址只能从参考表载入",
+            "reason": "这一格存的是地址。实机内存表确认 133。空白配置会填入该地址，读取不会改写它",
         },
         {
             "key": "fault_reset_reg",
             "title": "故障复位寄存器",
             "auto": False,
-            "reason": "这一格存的是地址，不是设备里的数值。地址只能从参考表载入",
+            "reason": "这一格存的是地址。实机内存表确认 134。空白配置会填入该地址，读取不会改写它",
         },
     ]
 
@@ -116,7 +116,7 @@ def servo_position_probe(position_reg_text: str) -> dict:
         "fc": 3,
         "count": 1,
         "reference": True,
-        "source": "SM2924BLMB 参考表地址 257，功能码 0x03，待 C002 核对",
+        "source": "实机内存表地址 257，功能码 0x03",
     }
 
 

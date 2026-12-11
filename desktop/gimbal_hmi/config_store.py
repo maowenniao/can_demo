@@ -1,4 +1,4 @@
-"""界面标定存在用户目录，不写进仓库。空字符串表示尚未标定。"""
+"""界面标定存在用户目录，不写进仓库。实测项仍用空字符串表示还没标定。"""
 
 from __future__ import annotations
 
@@ -7,7 +7,17 @@ import os
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-# SM2924BLMB 公开内存表里的地址。只在操作者点名加载时填入，并标成待实机核对。
+# 2026-12-11 实机内存表：固件 2008，舵机版本 2003，发布日期 2022-07-15。
+# 地址 10 是 ID，11 是波特率（值 2 = 115200），13/14 是角度限制 0–4095，
+# 403 是角度分辨率（值 1，所以一圈 4096）。128 目标位置，129 扭矩开关，
+# 133 锁标志，134 故障复位，257 当前位置。
+SERVO_STATIONS = ("11", "12", "13", "14")
+SERVO_MEMORY_NOTE = (
+    "舵机默认值来自实机内存表（固件 2008，舵机版本 2003，发布日期 2022-07-15）。"
+    "G1–G4 站号 11、12、13、14。每圈 4096。"
+    "目标位置 128，扭矩开关 129，当前位置 257，锁标志 133，故障复位 134。"
+    "这些格可以改。θ0、臂长、间隙和角度仍要按台测量。"
+)
 SM2924_REFERENCE = {
     "target_reg": "128",
     "torque_reg": "129",
@@ -15,7 +25,8 @@ SM2924_REFERENCE = {
     "position_reg": "257",
     "lock_reg": "133",
     "fault_reset_reg": "134",
-    "source": "SM2924BLMB 工作参考，尚待 C002 实机核对。40134 锁标志=DEC 133，40135 故障复位=DEC 134。置中写 4，不是地址 40 写 128。",
+    "counts_per_rev": "4096",
+    "source": SERVO_MEMORY_NOTE,
 }
 
 
@@ -47,7 +58,7 @@ class AppConfig:
     servo_baud: str = "115200"
     cdc_baud: str = "115200"
     com_voltage_note: str = ""
-    gimbals: list[GimbalCal] = field(default_factory=lambda: [GimbalCal() for _ in range(4)])
+    gimbals: list[GimbalCal] = field(default_factory=lambda: default_gimbals())
 
 
 def config_path() -> Path:
@@ -55,6 +66,36 @@ def config_path() -> Path:
     if override:
         return Path(override)
     return Path.home() / ".config" / "dual-axis-gimbal" / "hmi.json"
+
+
+def _blank(value: object) -> bool:
+    return value is None or not str(value).strip()
+
+
+def ensure_servo_defaults(cal: GimbalCal, index: int) -> None:
+    """空白的站号、每圈计数和寄存器地址用实机内存表。已经写过的值保持原样。"""
+    if _blank(cal.servo_station) and 0 <= index < len(SERVO_STATIONS):
+        cal.servo_station = SERVO_STATIONS[index]
+    for key, value in (
+        ("counts_per_rev", SM2924_REFERENCE["counts_per_rev"]),
+        ("target_reg", SM2924_REFERENCE["target_reg"]),
+        ("torque_reg", SM2924_REFERENCE["torque_reg"]),
+        ("position_reg", SM2924_REFERENCE["position_reg"]),
+        ("lock_reg", SM2924_REFERENCE["lock_reg"]),
+        ("fault_reset_reg", SM2924_REFERENCE["fault_reset_reg"]),
+    ):
+        if _blank(getattr(cal, key)):
+            setattr(cal, key, value)
+
+
+def prepare_gimbal(cal: GimbalCal, index: int) -> GimbalCal:
+    ensure_rail_defaults(cal)
+    ensure_servo_defaults(cal, index)
+    return cal
+
+
+def default_gimbals() -> list[GimbalCal]:
+    return [prepare_gimbal(GimbalCal(), index) for index in range(4)]
 
 
 def ensure_rail_defaults(cal: GimbalCal) -> None:
@@ -82,10 +123,7 @@ def ensure_rail_defaults(cal: GimbalCal) -> None:
 def load_config() -> AppConfig:
     path = config_path()
     if not path.exists():
-        config = AppConfig()
-        for cal in config.gimbals:
-            ensure_rail_defaults(cal)
-        return config
+        return AppConfig()
     raw = json.loads(path.read_text(encoding="utf-8"))
     gimbals = [GimbalCal(**item) for item in raw.get("gimbals", [])]
     while len(gimbals) < 4:
@@ -98,8 +136,8 @@ def load_config() -> AppConfig:
         com_voltage_note=str(raw.get("com_voltage_note", "")),
         gimbals=gimbals[:4],
     )
-    for cal in config.gimbals:
-        ensure_rail_defaults(cal)
+    for index, cal in enumerate(config.gimbals):
+        prepare_gimbal(cal, index)
     return config
 
 

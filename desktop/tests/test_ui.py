@@ -99,7 +99,27 @@ def test_cards_separate_motors_and_keep_status_visible():
         assert "导程 75 mm/圈" in card.rail_var.get()
         assert "减速比 2.5" in card.rail_var.get()
         assert "1706.666" in card.rail_var.get()
-        assert dialog.vars["target_reg"].get() == ""
+        assert dialog.vars["target_reg"].get() == "128"
+        assert dialog.vars["torque_reg"].get() == "129"
+        assert dialog.vars["position_reg"].get() == "257"
+        assert dialog.vars["lock_reg"].get() == "133"
+        assert dialog.vars["fault_reset_reg"].get() == "134"
+        assert dialog.vars["counts_per_rev"].get() == "4096"
+        assert dialog.vars["servo_station"].get() == "11"
+        assert dialog.vars["zero_counts"].get() == ""
+        assert "恢复默认地址" in body
+        assert "待实机核对" not in body
+        dialog.vars["target_reg"].set("40")
+        dialog.vars["zero_counts"].set("1500")
+        dialog.vars["servo_station"].set("31")
+        dialog.fill_reference()
+        assert dialog.vars["target_reg"].get() == "128"
+        assert dialog.vars["zero_counts"].get() == "1500"
+        assert dialog.vars["servo_station"].get() == "31"
+        dialog.fill_4096()
+        assert dialog.vars["counts_per_rev"].get() == "4096"
+        assert dialog.vars["servo_station"].get() == "11"
+        assert dialog.vars["zero_counts"].get() == "1500"
         assert dialog.winfo_height() + 8 >= dialog.winfo_reqheight()
         dialog.destroy()
         confirm = ConfirmDialog(app, "设置零位", "只确认这一台")

@@ -20,7 +20,7 @@ from gimbal_hmi.calibration_read import (
     servo_position_probe,
     stepper_position_probe,
 )
-from gimbal_hmi.config_store import SM2924_REFERENCE, AppConfig, GimbalCal, load_config, save_config
+from gimbal_hmi.config_store import SERVO_STATIONS, SM2924_REFERENCE, AppConfig, GimbalCal, load_config, save_config
 from gimbal_hmi.geometry import gap_mm_from_theta, plan_servo_return_zero, theta_deg_from_gap
 from gimbal_hmi.link import SerialLink, SimLink, list_serial_ports
 from gimbal_hmi.presence import SERVO_STATIONS, STEPPER_STATIONS, command_block_reason
@@ -547,7 +547,7 @@ class GimbalCard(ttk.Labelframe):
 
     def set_servo_zero(self) -> None:
         if not self.cal.lock_reg.strip() or not self.cal.fault_reset_reg.strip():
-            self.status.set("缺少锁标志或故障复位寄存器。请在标定里载入 SM2924BLMB 工作参考，不下发。")
+            self.status.set("缺少锁标志或故障复位寄存器。请在标定里点「恢复默认地址」，不下发。")
             return
         if self.app.link is None:
             self.status.set("未连接，零位不会写入。")
@@ -558,7 +558,7 @@ class GimbalCard(ttk.Labelframe):
         first = ConfirmDialog.ask(
             self.app,
             "设置零位",
-            f"只把 {NAMES[self.index]} 的当前位置写成中位。这是 SM2924BLMB 工作参考，尚未在 C002 上核实。",
+            f"只把 {NAMES[self.index]} 的当前位置写成中位。锁标志地址 133，故障复位地址 134，来自实机内存表。",
         )
         if not first:
             return
@@ -630,7 +630,6 @@ class CalibrationDialog(ttk.Toplevel):
             text=(
                 "导程是丝杆一圈的行程，默认 75 mm。减速比默认 2.5：电机转 2.5 圈，丝杆转 1 圈。"
                 "改导程、减速比或每圈脉冲时，counts/mm 自动按「每圈脉冲 × 减速比 / 导程」计算。"
-                "C002 寄存器仍然没有出厂数字。"
             ),
             wraplength=480,
         ).pack(anchor="w", pady=(0, 8))
@@ -658,7 +657,10 @@ class CalibrationDialog(ttk.Toplevel):
         servo = self._section(frame, "摇臂 / 舵机", SERVO_BG, SERVO_FG)
         tk.Label(
             servo,
-            text="站号留空则沿用本台 11–14。空着的寄存器不会被填上数字。",
+            text=(
+                "站号、每圈计数和寄存器地址已按实机内存表填好，仍可修改。"
+                "旧配置里空白的这些项会在打开时补上，已经填写的保持原样。θ0 仍要实测。"
+            ),
             bg=SERVO_BG,
             fg=SERVO_FG,
             wraplength=460,
@@ -675,10 +677,8 @@ class CalibrationDialog(ttk.Toplevel):
             ("故障复位寄存器", "fault_reset_reg"),
         ):
             self._row(servo, label, key, SERVO_BG, SERVO_FG)
-        ttk.Button(servo, text="填入官网 4096 步/圈（不能替代内存表）", command=self.fill_4096, bootstyle="link").pack(anchor="w")
-        ttk.Button(
-            servo, text="载入 SM2924BLMB 工作参考表（待实机核对）", command=self.fill_reference, bootstyle="link"
-        ).pack(anchor="w")
+        ttk.Button(servo, text="恢复本台站号和每圈 4096", command=self.fill_4096, bootstyle="link").pack(anchor="w")
+        ttk.Button(servo, text="恢复默认地址", command=self.fill_reference, bootstyle="link").pack(anchor="w")
         ttk.Label(frame, text=SM2924_REFERENCE["source"], wraplength=480).pack(anchor="w", pady=6)
         read_row = ttk.Frame(frame)
         read_row.pack(fill=X, pady=(4, 0))
@@ -726,7 +726,8 @@ class CalibrationDialog(ttk.Toplevel):
         self.vars["pulses_per_rev"].set("51200")
 
     def fill_4096(self) -> None:
-        self.vars["counts_per_rev"].set("4096")
+        self.vars["counts_per_rev"].set(SM2924_REFERENCE["counts_per_rev"])
+        self.vars["servo_station"].set(SERVO_STATIONS[self.card.index])
 
     def fill_reference(self) -> None:
         self.vars["target_reg"].set(SM2924_REFERENCE["target_reg"])
