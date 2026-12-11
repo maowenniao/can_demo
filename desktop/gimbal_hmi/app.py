@@ -910,6 +910,10 @@ class GimbalApp(ttk.Window):
         self.loop_var = tk.StringVar(value="1")
         self.until_var = tk.BooleanVar(value=False)
         self.capture_var = tk.StringVar(value="G1")
+        self.scan_reply_ms = 5000
+        self._scan_token = 0
+        self._scan_after_id: str | None = None
+        self._connect_token = 0
         self._build()
         self.after(80, self._script_tick)
 
@@ -1403,9 +1407,18 @@ class GimbalApp(ttk.Window):
         except json.JSONDecodeError:
             return
         if isinstance(event, dict) and event.get("evt") == "devices":
+            self._cancel_scan_watch()
             self.apply_devices(event)
+        elif isinstance(event, dict) and event.get("evt") == "ack" and event.get("cmd") == "scan":
+            self._cancel_scan_watch()
+        elif isinstance(event, dict) and event.get("evt") == "err" and event.get("code") in {
+            "write_timeout",
+            "serial_lost",
+        }:
+            self.device_hint.set(str(event.get("msg") or "串口通信失败"))
 
     def apply_devices(self, event: dict) -> None:
+        self._cancel_scan_watch()
         stations = {int(item["id"]): item for item in event.get("stations", []) if "id" in item}
         platforms = {int(item["gimbal"]): str(item.get("state", "unknown")) for item in event.get("platforms", [])}
         for station, label in self.station_labels.items():
@@ -1437,6 +1450,7 @@ class GimbalApp(ttk.Window):
             self.device_hint.set(f"在线站号：{shown}。未接入不报错；只有一台应答的平台按异常锁住。")
 
     def refresh_devices(self) -> None:
+        self._cancel_scan_watch()
         if self.link is None:
             self.device_hint.set("未连接，不能扫描。")
             return
@@ -1444,9 +1458,38 @@ class GimbalApp(ttk.Window):
             selected = {index + 1 for index, variable in enumerate(self.sim_online) if variable.get()}
             self.link.set_online_gimbals(selected)
         else:
+            self.device_hint.set("正在刷新设备，等待控制器应答…")
             for index in range(4):
                 self.send_gimbal_config(index)
         self.send({"cmd": "scan"})
+        if not self.sim and not isinstance(self.link, SimLink):
+            self._arm_scan_watch()
+
+    def _arm_scan_watch(self) -> None:
+        self._scan_token += 1
+        token = self._scan_token
+        self._scan_after_id = self.after(self.scan_reply_ms, lambda mark=token: self._scan_timed_out(mark))
+
+    def _cancel_scan_watch(self) -> None:
+        self._scan_token += 1
+        after_id = self._scan_after_id
+        self._scan_after_id = None
+        if after_id is not None:
+            try:
+                self.after_cancel(after_id)
+            except tk.TclError:
+                pass
+
+    def _scan_timed_out(self, token: int) -> None:
+        if token != self._scan_token:
+            return
+        self._scan_after_id = None
+        message = (
+            "刷新设备没有收到控制器应答。请检查 COM 口是否选对，"
+            "先给控制器上电再连接，并确认控制器固件正在运行。"
+        )
+        self.device_hint.set(message)
+        self._write_log(message)
 
     def send(self, payload: dict) -> None:
         gimbal = payload.get("gimbal")
@@ -1465,6 +1508,8 @@ class GimbalApp(ttk.Window):
             self.link.send(payload)
         except Exception as exc:  # noqa: BLE001 - show the port error on the console
             self._write_log(f"发送失败：{exc}")
+            if hasattr(self, "device_hint"):
+                self.device_hint.set(f"发送失败：{exc}")
 
     def send_gimbal_config(self, index: int) -> None:
         cal = self.config.gimbals[index]
@@ -1484,8 +1529,7 @@ class GimbalApp(ttk.Window):
             "fault_reset_reg": _blank_number(cal.fault_reset_reg),
             "servo_zero_set": cal.zero_set,
         }
-        if self.link is not None:
-            self.link.send(payload)
+        self.send(payload)
 
     def connect_serial(self) -> None:
         port = self.port_var.get().strip()
@@ -1493,11 +1537,31 @@ class GimbalApp(ttk.Window):
             messagebox.showinfo("串口", "没有选中 CDC 设备。可以改用仿真。", parent=self)
             return
         self.disconnect()
-        try:
-            link = SerialLink(self.on_line)
-            link.open(port, int(self.config.cdc_baud or "115200"))
-        except Exception as exc:  # noqa: BLE001
-            messagebox.showerror("串口", str(exc), parent=self)
+        baud = int(self.config.cdc_baud or "115200")
+        self._connect_token += 1
+        token = self._connect_token
+        self.conn_var.set(f"正在连接 {port}…")
+
+        def work() -> None:
+            try:
+                link = SerialLink(self.on_line)
+                link.open(port, baud)
+            except Exception as exc:  # noqa: BLE001 - port open can fail or stall
+                self.after(0, lambda error=exc, mark=token: self._connect_failed(mark, error))
+                return
+            self.after(0, lambda opened=link, mark=token, name=port: self._connect_ready(mark, opened, name))
+
+        threading.Thread(target=work, name="gimbal-serial-open", daemon=True).start()
+
+    def _connect_failed(self, token: int, exc: Exception) -> None:
+        if token != self._connect_token:
+            return
+        self.conn_var.set("未连接。没有硬件也可以计算摇臂角度。")
+        messagebox.showerror("串口", str(exc), parent=self)
+
+    def _connect_ready(self, token: int, link: SerialLink, port: str) -> None:
+        if token != self._connect_token:
+            link.close()
             return
         self.link = link
         self.sim = False
@@ -1516,6 +1580,8 @@ class GimbalApp(ttk.Window):
         self.refresh_devices()
 
     def disconnect(self) -> None:
+        self._connect_token += 1
+        self._cancel_scan_watch()
         if self.link is not None:
             self.link.close()
         self.link = None
@@ -1564,6 +1630,8 @@ class GimbalApp(ttk.Window):
             save_config(self.config)
         except OSError:
             pass
+        if hasattr(self, "_cancel_scan_watch"):
+            self._cancel_scan_watch()
         if self.link is not None:
             self.link.close()
         super().destroy()

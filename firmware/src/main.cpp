@@ -37,8 +37,28 @@ static void emit_hex_event(const char* evt, const uint8_t* data, size_t length) 
   Serial.println("\"}");
 }
 
+static void service_host_serial();
+
 static void rs485_write(const uint8_t* data, size_t length) {
-  Serial1.write(data, length);
+  // 发送期间继续读 USB，避免 Serial1.flush 堵住时把 CDC 接收缓冲挤满。
+  size_t sent = 0;
+  const uint32_t start = millis();
+  while (sent < length && static_cast<uint32_t>(millis() - start) < 20) {
+    service_host_serial();
+    const size_t wrote = Serial1.write(data + sent, length - sent);
+    sent += wrote;
+    if (wrote == 0) {
+      delay(0);
+    }
+  }
+  const uint32_t wait_tx = millis();
+  while (static_cast<uint32_t>(millis() - wait_tx) < 4) {
+    service_host_serial();
+    if (Serial1.availableForWrite() >= 128) {
+      break;
+    }
+    delay(0);
+  }
   Serial1.flush();
 }
 
@@ -130,6 +150,7 @@ static void note_runtime_link(bool up) {
 }
 
 static void poll_master() {
+  service_host_serial();
   while (Serial1.available() > 0) {
     g_rx.push_back(static_cast<uint8_t>(Serial1.read()));
     g_rx_ms = millis();
@@ -204,6 +225,9 @@ static void poll_master() {
 }
 
 void setup() {
+  // 默认 USB-CDC 接收缓冲大约 256 字节，连发几条 config 就会丢字节、把 JSON 粘成一行。
+  // 必须在 begin 之前设置。桌面端也会把每行压短并隔开，两边一起挡住溢出。
+  Serial.setRxBufferSize(4096);
   Serial.begin(115200);
   Serial1.begin(BOARD_RS485_BAUD, SERIAL_8N1, BOARD_RS485_RX, BOARD_RS485_TX);
   Serial.println(
@@ -214,7 +238,7 @@ void setup() {
   emit_scan_event();
 }
 
-void loop() {
+static void service_host_serial() {
   while (Serial.available() > 0) {
     char ch = static_cast<char>(Serial.read());
     if (ch == '\n' || ch == '\r') {
@@ -260,12 +284,16 @@ void loop() {
         }
         g_line.clear();
       }
-    } else if (g_line.size() < 800) {
+    } else if (g_line.size() < 1200) {
       g_line.push_back(ch);
     } else {
       g_line.clear();
-      Serial.println("{\"evt\":\"err\",\"code\":\"line_too_long\",\"msg\":\"单行超过 800 字符\"}");
+      Serial.println("{\"evt\":\"err\",\"code\":\"line_too_long\",\"msg\":\"单行超过 1200 字符\"}");
     }
   }
+}
+
+void loop() {
+  service_host_serial();
   poll_master();
 }

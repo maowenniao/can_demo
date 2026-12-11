@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import queue
 import threading
+import time
 from typing import Callable
 
 import serial
@@ -14,52 +15,186 @@ from gimbal_hmi.geometry import theta_deg_from_gap, theta_to_counts
 from gimbal_hmi.modbus import stepper_absolute
 from gimbal_hmi.presence import event_for_online_platforms
 
+# 读超时只决定读线程多久醒一次。写超时限制 Windows 上 USB-CDC 发不出去时 WriteFile 的阻塞。
+READ_TIMEOUT_S = 0.2
+WRITE_TIMEOUT_S = 1.0
+SEND_QUEUE_MAX = 32
+THREAD_JOIN_S = 0.3
+# ESP32-S3 Arduino USB-CDC 默认接收缓冲大约 256 字节。已烧录的固件在 loop() 里
+# 才从 Serial 逐字节读走，来不及消化连在一起的多行 JSON。每行留出余量，并在写线程里隔开。
+MAX_HOST_LINE = 180
+LINE_PACE_S = 0.04
+
+WRITE_TIMEOUT_MSG = "串口写入超时。请检查 COM 口，确认控制器已上电再连接，并确认固件正在运行。"
+SERIAL_LOST_MSG = "串口已断开或无法继续写入。请重新选择 COM 口并连接。"
+QUEUE_FULL_MSG = "串口发送队列已满，控制器可能没有在接收。请检查连接后重试。"
+
 
 def list_serial_ports() -> list[str]:
     return [port.device for port in list_ports.comports()]
 
 
+def _dumps(payload: dict) -> str:
+    return json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+
+
+def encode_host_lines(payload: dict) -> list[str]:
+    """压成短 JSON 行。config 里的 null 仍保留，用来清空固件里对应项；一行超长就拆成多条 config。"""
+    if payload.get("cmd") != "config":
+        body = {key: value for key, value in payload.items() if value is not None}
+        return [_dumps(body)]
+    base = {key: payload[key] for key in ("cmd", "target", "gimbal") if key in payload}
+    extras: list[tuple[str, object]] = []
+    for key, value in payload.items():
+        if key in base:
+            continue
+        if key == "crc_high_first" and value is False:
+            continue
+        extras.append((key, value))
+    if not extras:
+        return [_dumps(base)]
+    lines: list[str] = []
+    current = dict(base)
+    for key, value in extras:
+        trial = dict(current)
+        trial[key] = value
+        if len(_dumps(trial).encode("utf-8")) > MAX_HOST_LINE and len(current) > len(base):
+            lines.append(_dumps(current))
+            current = dict(base)
+            current[key] = value
+        else:
+            current = trial
+    lines.append(_dumps(current))
+    return lines
+
+
 class SerialLink:
+    """串口读写都在后台线程。send() 只入队，不在界面线程里写端口。"""
+
     def __init__(self, on_line: Callable[[str], None]) -> None:
         self._on_line = on_line
         self._ser: serial.Serial | None = None
         self._stop = threading.Event()
-        self._thread: threading.Thread | None = None
+        self._out: queue.Queue[bytes | None] = queue.Queue(maxsize=SEND_QUEUE_MAX)
+        self._reader: threading.Thread | None = None
+        self._writer: threading.Thread | None = None
+        self._rx_lines = 0
+        self._rx_lock = threading.Lock()
 
     @property
     def connected(self) -> bool:
-        return self._ser is not None and self._ser.is_open
+        port = self._ser
+        return port is not None and bool(getattr(port, "is_open", False)) and not self._stop.is_set()
 
     def open(self, port: str, baud: int) -> None:
         self.close()
-        self._ser = serial.Serial(port, baudrate=baud, timeout=0.2)
+        opened = serial.Serial(
+            port,
+            baudrate=baud,
+            timeout=READ_TIMEOUT_S,
+            write_timeout=WRITE_TIMEOUT_S,
+        )
+        self._adopt(opened)
+
+    def attach(self, port: serial.Serial) -> None:
+        """测试用：接手一个已经打开的端口对象。"""
+        self.close()
+        self._adopt(port)
+
+    def _adopt(self, port: serial.Serial) -> None:
         self._stop.clear()
-        self._thread = threading.Thread(target=self._reader, daemon=True)
-        self._thread.start()
+        self._ser = port
+        self._out = queue.Queue(maxsize=SEND_QUEUE_MAX)
+        self._reader = threading.Thread(target=self._reader_loop, name="gimbal-serial-read", daemon=True)
+        self._writer = threading.Thread(target=self._writer_loop, name="gimbal-serial-write", daemon=True)
+        self._reader.start()
+        self._writer.start()
 
     def close(self) -> None:
         self._stop.set()
-        if self._ser is not None:
-            try:
-                self._ser.close()
-            except serial.SerialException:
-                pass
+        port = self._ser
         self._ser = None
+        if port is not None:
+            for name in ("cancel_write", "cancel_read"):
+                cancel = getattr(port, name, None)
+                if cancel is None:
+                    continue
+                try:
+                    cancel()
+                except (serial.SerialException, OSError, AttributeError):
+                    pass
+            try:
+                port.close()
+            except (serial.SerialException, OSError):
+                pass
+        current = threading.current_thread()
+        for thread in (self._writer, self._reader):
+            if thread is not None and thread.is_alive() and thread is not current:
+                thread.join(timeout=THREAD_JOIN_S)
+        self._writer = None
+        self._reader = None
 
     def send(self, payload: dict) -> None:
-        if not self.connected or self._ser is None:
+        if not self.connected:
             raise RuntimeError("串口未连接")
-        line = json.dumps(payload, ensure_ascii=False) + "\n"
-        self._ser.write(line.encode("utf-8"))
+        data_lines = [(line + "\n").encode("utf-8") for line in encode_host_lines(payload)]
+        try:
+            for data in data_lines:
+                self._out.put_nowait(data)
+        except queue.Full as exc:
+            raise RuntimeError(QUEUE_FULL_MSG) from exc
 
-    def _reader(self) -> None:
-        assert self._ser is not None
-        buffer = b""
+    def _writer_loop(self) -> None:
         while not self._stop.is_set():
             try:
-                chunk = self._ser.read(256)
-            except serial.SerialException:
-                self._on_line('{"evt":"err","msg":"串口读取中断"}')
+                item = self._out.get(timeout=0.1)
+            except queue.Empty:
+                continue
+            if item is None or self._stop.is_set():
+                return
+            port = self._ser
+            if port is None:
+                return
+            try:
+                port.write(item)
+                flush = getattr(port, "flush", None)
+                if flush is not None:
+                    flush()
+            except serial.SerialTimeoutException:
+                self._report("write_timeout", WRITE_TIMEOUT_MSG)
+            except (serial.SerialException, OSError):
+                self._report("serial_lost", SERIAL_LOST_MSG)
+                self._stop.set()
+                return
+            self._pace_after_line()
+
+    def _pace_after_line(self) -> None:
+        """等固件 loop() 把这一行从 USB 缓冲读走，再发下一行。已烧录固件不会加大接收缓冲。"""
+        before = self._rx_count()
+        deadline = time.monotonic() + LINE_PACE_S
+        while time.monotonic() < deadline and not self._stop.is_set():
+            if self._rx_count() != before:
+                remain = deadline - time.monotonic()
+                if remain > 0.012:
+                    time.sleep(0.012)
+                return
+            time.sleep(0.005)
+
+    def _rx_count(self) -> int:
+        with self._rx_lock:
+            return self._rx_lines
+
+    def _reader_loop(self) -> None:
+        buffer = b""
+        while not self._stop.is_set():
+            port = self._ser
+            if port is None:
+                return
+            try:
+                chunk = port.read(256)
+            except (serial.SerialException, OSError):
+                if not self._stop.is_set():
+                    self._report("serial_lost", "串口读取中断。请重新连接。")
                 return
             if not chunk:
                 continue
@@ -68,7 +203,12 @@ class SerialLink:
                 line, buffer = buffer.split(b"\n", 1)
                 text = line.decode("utf-8", errors="replace").strip()
                 if text:
+                    with self._rx_lock:
+                        self._rx_lines += 1
                     self._on_line(text)
+
+    def _report(self, code: str, message: str) -> None:
+        self._on_line(json.dumps({"evt": "err", "code": code, "msg": message}, ensure_ascii=False))
 
 
 class SimLink:
