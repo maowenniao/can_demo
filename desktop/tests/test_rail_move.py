@@ -6,6 +6,7 @@ from gimbal_hmi.rail import (
     LEAD_MM_PER_REV,
     MOTOR_REVS_PER_SCREW_REV,
     counts_per_mm,
+    counts_text_from_inputs,
     format_counts_per_mm,
     plan_rail_move,
     rpm_from_mm_s,
@@ -41,10 +42,66 @@ def test_belt_ratio_keeps_lead_75_and_exact_fraction():
     assert rpm_from_mm_s(10) == 20
     kept = GimbalCal(lead_mm="75", pulses_per_rev="51200", counts_per_mm=format(51200 / 75, ".16g"))
     ensure_rail_defaults(kept)
-    assert abs(float(kept.counts_per_mm) - (51200 / 75)) < 1e-6
+    assert kept.reduction_ratio == "2.5"
+    assert abs(float(kept.counts_per_mm) - (51200 / 30)) < 1e-9
     fresh = GimbalCal(lead_mm="75", pulses_per_rev="51200", counts_per_mm="")
     ensure_rail_defaults(fresh)
     assert abs(float(fresh.counts_per_mm) - (51200 / 30)) < 1e-9
+
+
+def test_speed_follows_the_gimbal_reduction_not_a_fixed_ratio():
+    wider = counts_per_mm(51200, 75, 5)
+    assert wider == 51200 / 15
+    assert abs(rpm_from_mm_s(10, counts_per_mm_value=wider, counts_per_rev=51200) - 40) < 1e-6
+    planned, reason = plan_rail_move(
+        "30",
+        "10",
+        acc=20,
+        direction=0,
+        counts_per_mm_value=wider,
+        pulses_per_rev=51200,
+        homed=True,
+        armed=True,
+        platform_state="online",
+    )
+    assert reason is None
+    assert planned is not None
+    assert planned["speed_rpm"] == 40
+    assert abs(planned["counts"] - 30 * (51200 / 15)) < 1e-6
+
+
+def test_old_config_recomputes_counts_and_defaults_missing_reduction(tmp_path, monkeypatch):
+    import json
+
+    from gimbal_hmi.config_store import load_config
+
+    path = tmp_path / "hmi.json"
+    path.write_text(
+        json.dumps(
+            {
+                "gimbals": [
+                    {
+                        "lead_mm": "75",
+                        "pulses_per_rev": "51200",
+                        "counts_per_mm": format(51200 / 75, ".16g"),
+                    }
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("GIMBAL_CONFIG_PATH", str(path))
+    loaded = load_config()
+    first = loaded.gimbals[0]
+    assert first.reduction_ratio == "2.5"
+    assert first.lead_mm == "75"
+    assert abs(float(first.counts_per_mm) - (51200 / 30)) < 1e-9
+    assert abs(float(first.counts_per_mm) - (51200 / 75)) > 1
+    bad = GimbalCal(lead_mm="75", pulses_per_rev="51200", reduction_ratio="0", counts_per_mm="682.6666666666666")
+    ensure_rail_defaults(bad)
+    assert bad.counts_per_mm == ""
+    empty, error = counts_text_from_inputs("51200", "75", "")
+    assert empty is None and error is not None and "大于 0" in error
 
 
 def test_move_converts_mm_with_existing_ratio_and_speed():

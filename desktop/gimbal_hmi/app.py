@@ -24,7 +24,7 @@ from gimbal_hmi.config_store import SM2924_REFERENCE, AppConfig, GimbalCal, load
 from gimbal_hmi.geometry import gap_mm_from_theta, plan_servo_return_zero, theta_deg_from_gap
 from gimbal_hmi.link import SerialLink, SimLink, list_serial_ports
 from gimbal_hmi.presence import SERVO_STATIONS, STEPPER_STATIONS, command_block_reason
-from gimbal_hmi.rail import MOTOR_REVS_PER_SCREW_REV, counts_per_mm, format_counts_per_mm, plan_rail_move
+from gimbal_hmi.rail import MOTOR_REVS_PER_SCREW_REV, counts_text_from_inputs, plan_rail_move
 from gimbal_hmi.script import GimbalFacts, Player, Recorder, ScriptError, format_number, parse_script
 
 NAMES = ("G1", "G2", "G3", "G4")
@@ -100,29 +100,12 @@ def _blank_number(text: str):
     return float(stripped) if any(ch in stripped for ch in ".eE") and not stripped.lower().startswith("0x") else int(stripped, 0)
 
 
-def recompute_counts_per_mm(old_pulses: str, old_lead: str, new_pulses: str, new_lead: str, typed: str) -> str | None:
-    """导程或每圈脉冲变了，并且 counts/mm 仍是按减速比算出的，就按新值重算。手填的实测值留下。"""
-
-    def computed(pulses: str, lead: str) -> float | None:
-        try:
-            pulse_value = float(pulses)
-            lead_value = float(lead)
-        except ValueError:
-            return None
-        if pulse_value <= 0 or lead_value <= 0:
-            return None
-        return counts_per_mm(pulse_value, lead_value)
-
-    new_value = computed(new_pulses, new_lead)
-    if new_value is None:
-        return None
-    old_value = computed(old_pulses, old_lead)
-    typed_value = _blank_number(typed)
-    if typed_value is None or (old_value is not None and abs(float(typed_value) - old_value) < 1e-6):
-        return format_counts_per_mm(float(new_pulses), float(new_lead))
-    if abs(float(typed_value) - new_value) < 1e-6:
-        return format_counts_per_mm(float(new_pulses), float(new_lead))
-    return None
+def rail_counts_for(cal: GimbalCal) -> tuple[float | None, float | None, str | None]:
+    """用这一台保存的每圈脉冲、导程和减速比算 counts/mm。非法时不下发。"""
+    text, error = counts_text_from_inputs(cal.pulses_per_rev, cal.lead_mm, cal.reduction_ratio)
+    if error or text is None:
+        return None, None, error or "不能计算 counts/mm"
+    return float(text), float(cal.pulses_per_rev), None
 
 
 class GimbalCard(ttk.Labelframe):
@@ -279,7 +262,7 @@ class GimbalCard(ttk.Labelframe):
     def refresh_rail_label(self) -> None:
         self.rail_var.set(
             f"导程 {self.cal.lead_mm} mm/圈（丝杆）。每圈 {self.cal.pulses_per_rev} 计数（电机）。"
-            f"减速比 {MOTOR_REVS_PER_SCREW_REV}。counts/mm = {self.cal.counts_per_mm}。"
+            f"减速比 {self.cal.reduction_ratio}。counts/mm = {self.cal.counts_per_mm}。"
         )
 
     def _fit_hint(self, _event=None) -> None:
@@ -444,8 +427,13 @@ class GimbalCard(ttk.Labelframe):
         self.position_var.set(f"当前位置 {format_number(mm)} mm")
 
     def move_to_position(self) -> None:
-        per_mm = _blank_number(self.cal.counts_per_mm)
-        pulses = _blank_number(self.cal.pulses_per_rev)
+        per_mm, pulses, ratio_error = rail_counts_for(self.cal)
+        if ratio_error:
+            self.status.set(ratio_error + "。不下发。")
+            return
+        self.cal.counts_per_mm = counts_text_from_inputs(
+            self.cal.pulses_per_rev, self.cal.lead_mm, self.cal.reduction_ratio
+        )[0] or ""
         try:
             acc = float(self.acc_var.get())
         except ValueError:
@@ -459,8 +447,8 @@ class GimbalCard(ttk.Labelframe):
             self.mm_s_var.get(),
             acc=acc,
             direction=direction,
-            counts_per_mm_value=None if per_mm is None else float(per_mm),
-            pulses_per_rev=None if pulses is None else float(pulses),
+            counts_per_mm_value=per_mm,
+            pulses_per_rev=pulses,
             homed=self.rail_homed,
             armed=bool(self.app.armed.get()),
             platform_state=self.platform_state,
@@ -624,6 +612,7 @@ class CalibrationDialog(ttk.Toplevel):
         self.vars = {
             "pulses_per_rev": tk.StringVar(value=cal.pulses_per_rev),
             "lead_mm": tk.StringVar(value=cal.lead_mm),
+            "reduction_ratio": tk.StringVar(value=cal.reduction_ratio or str(MOTOR_REVS_PER_SCREW_REV)),
             "servo_station": tk.StringVar(value=cal.servo_station),
             "zero_counts": tk.StringVar(value=cal.zero_counts),
             "counts_per_rev": tk.StringVar(value=cal.counts_per_rev),
@@ -639,9 +628,9 @@ class CalibrationDialog(ttk.Toplevel):
         ttk.Label(
             frame,
             text=(
-                "空着的项保持未标定。导程仍是丝杆 75 mm/圈。"
-                f"减速比 {MOTOR_REVS_PER_SCREW_REV}：电机 {MOTOR_REVS_PER_SCREW_REV} 圈，丝杆 1 圈，导轨走 30 mm。"
-                "已经保存的旧 counts/mm 不会自动改掉。C002 寄存器仍然没有出厂数字。"
+                "导程是丝杆一圈的行程，默认 75 mm。减速比默认 2.5：电机转 2.5 圈，丝杆转 1 圈。"
+                "改导程、减速比或每圈脉冲时，counts/mm 自动按「每圈脉冲 × 减速比 / 导程」计算。"
+                "C002 寄存器仍然没有出厂数字。"
             ),
             wraplength=480,
         ).pack(anchor="w", pady=(0, 8))
@@ -649,19 +638,21 @@ class CalibrationDialog(ttk.Toplevel):
         for label, key in (
             ("步进每圈脉冲", "pulses_per_rev"),
             ("导程 mm/圈", "lead_mm"),
+            ("减速比", "reduction_ratio"),
             ("counts/mm", "counts_per_mm"),
         ):
-            self._row(stepper, label, key, STEPPER_BG, STEPPER_FG)
+            self._row(stepper, label, key, STEPPER_BG, STEPPER_FG, readonly=key == "counts_per_mm")
+        self.ratio_hint = tk.StringVar(value="")
+        tk.Label(stepper, textvariable=self.ratio_hint, bg=STEPPER_BG, fg="#ffd0c8", wraplength=440, justify="left").pack(
+            anchor="w"
+        )
+        for key in ("pulses_per_rev", "lead_mm", "reduction_ratio"):
+            self.vars[key].trace_add("write", self._sync_counts)
+        self._sync_counts()
         ttk.Button(
             stepper,
-            text="填入每圈 51200 计数（手册值；counts/mm 仍按导程和减速比 2.5 计算）",
+            text="填入每圈 51200 计数（手册值，counts/mm 随之重算）",
             command=self.fill_51200,
-            bootstyle="link",
-        ).pack(anchor="w")
-        ttk.Button(
-            stepper,
-            text="按减速比 2.5 重算 counts/mm",
-            command=self.apply_belt_ratio,
             bootstyle="link",
         ).pack(anchor="w")
         servo = self._section(frame, "摇臂 / 舵机", SERVO_BG, SERVO_FG)
@@ -713,33 +704,26 @@ class CalibrationDialog(ttk.Toplevel):
         tk.Label(block, text=title, bg=bg, fg=fg, font=(self.app.font[0], 11, "bold")).pack(anchor="w", pady=(0, 4))
         return block
 
-    def _row(self, parent, label: str, key: str, bg: str, fg: str) -> None:
+    def _row(self, parent, label: str, key: str, bg: str, fg: str, readonly: bool = False) -> None:
         row = tk.Frame(parent, bg=bg)
         row.pack(fill=X, pady=2)
         tk.Label(row, text=label, width=16, anchor="w", bg=bg, fg=fg).pack(side=LEFT)
-        ttk.Entry(row, textvariable=self.vars[key]).pack(side=LEFT, fill=X, expand=True)
+        entry = ttk.Entry(row, textvariable=self.vars[key])
+        if readonly:
+            entry.configure(state="readonly")
+        entry.pack(side=LEFT, fill=X, expand=True)
+
+    def _sync_counts(self, *_args) -> None:
+        text, error = counts_text_from_inputs(
+            self.vars["pulses_per_rev"].get(),
+            self.vars["lead_mm"].get(),
+            self.vars["reduction_ratio"].get(),
+        )
+        self.vars["counts_per_mm"].set(text or "")
+        self.ratio_hint.set("" if text else (error or ""))
 
     def fill_51200(self) -> None:
         self.vars["pulses_per_rev"].set("51200")
-        refreshed = recompute_counts_per_mm(
-            self.card.cal.pulses_per_rev,
-            self.card.cal.lead_mm,
-            self.vars["pulses_per_rev"].get(),
-            self.vars["lead_mm"].get(),
-            self.vars["counts_per_mm"].get(),
-        )
-        if refreshed is not None:
-            self.vars["counts_per_mm"].set(refreshed)
-
-    def apply_belt_ratio(self) -> None:
-        try:
-            pulses = float(self.vars["pulses_per_rev"].get())
-            lead = float(self.vars["lead_mm"].get())
-        except ValueError:
-            return
-        if pulses <= 0 or lead <= 0:
-            return
-        self.vars["counts_per_mm"].set(format_counts_per_mm(pulses, lead))
 
     def fill_4096(self) -> None:
         self.vars["counts_per_rev"].set("4096")
@@ -753,15 +737,15 @@ class CalibrationDialog(ttk.Toplevel):
         self.card.cal.reference_filled = True
 
     def save(self) -> None:
-        refreshed = recompute_counts_per_mm(
-            self.card.cal.pulses_per_rev,
-            self.card.cal.lead_mm,
+        text, error = counts_text_from_inputs(
             self.vars["pulses_per_rev"].get(),
             self.vars["lead_mm"].get(),
-            self.vars["counts_per_mm"].get(),
+            self.vars["reduction_ratio"].get(),
         )
-        if refreshed is not None:
-            self.vars["counts_per_mm"].set(refreshed)
+        if error or text is None:
+            self.ratio_hint.set((error or "不能计算 counts/mm") + "。这一笔不保存。")
+            return
+        self.vars["counts_per_mm"].set(text)
         for key, variable in self.vars.items():
             setattr(self.card.cal, key, variable.get().strip())
         self.card.refresh_rail_label()
@@ -1249,9 +1233,10 @@ class GimbalApp(ttk.Window):
             parsed = _blank_number(text)
             return None if parsed is None else int(parsed)
 
+        counts_per_mm, pulses_per_rev, _error = rail_counts_for(card.cal)
         return GimbalFacts(
-            counts_per_mm=number(card.cal.counts_per_mm),
-            pulses_per_rev=number(card.cal.pulses_per_rev),
+            counts_per_mm=counts_per_mm,
+            pulses_per_rev=pulses_per_rev,
             zero_set=bool(card.cal.zero_set),
             zero_counts=number(card.cal.zero_counts),
             counts_per_rev=number(card.cal.counts_per_rev),

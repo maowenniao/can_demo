@@ -76,6 +76,26 @@ def format_counts_per_mm(
     return format(float(ratio), ".16g")
 
 
+def counts_text_from_inputs(pulses: str, lead: str, reduction: str) -> tuple[str | None, str | None]:
+    """counts/mm = 每圈脉冲 × 减速比 / 导程。三项缺一或不是正数时不算。"""
+
+    def positive(text: str) -> float | None:
+        try:
+            value = float(str(text).strip())
+        except (TypeError, ValueError):
+            return None
+        if not math.isfinite(value) or value <= 0:
+            return None
+        return value
+
+    pulse_value = positive(pulses)
+    lead_value = positive(lead)
+    reduction_value = positive(reduction)
+    if pulse_value is None or lead_value is None or reduction_value is None:
+        return None, "减速比、导程和每圈脉冲都要是大于 0 的数字，才能计算 counts/mm"
+    return format_counts_per_mm(pulse_value, lead_value, reduction_value), None
+
+
 def handbook_counts_per_mm() -> float:
     return counts_per_mm(HANDBOOK_COUNTS_PER_REV, LEAD_MM_PER_REV, MOTOR_REVS_PER_SCREW_REV)
 
@@ -118,9 +138,9 @@ def plan_rail_move(
     try:
         mm_per_s = float(str(mm_per_s_text).strip())
     except (TypeError, ValueError):
-        return None, "速度 mm/s 需要是数字。导程 75 mm/圈、减速比 2.5 时 RPM = mm/s × 2"
+        return None, "速度 mm/s 需要是数字。转速按这一台的导程和减速比换算"
     if not math.isfinite(mm_per_s):
-        return None, "速度 mm/s 需要是数字。导程 75 mm/圈、减速比 2.5 时 RPM = mm/s × 2"
+        return None, "速度 mm/s 需要是数字。转速按这一台的导程和减速比换算"
     if mm_per_s < 0:
         return None, "速度 mm/s 不能为负"
     speed = bus_rpm(

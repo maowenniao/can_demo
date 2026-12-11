@@ -26,6 +26,7 @@ class GimbalCal:
     theta_deg: str = ""
     pulses_per_rev: str = "51200"
     lead_mm: str = "75"
+    reduction_ratio: str = "2.5"
     servo_station: str = ""
     zero_counts: str = ""
     counts_per_rev: str = ""
@@ -57,26 +58,25 @@ def config_path() -> Path:
 
 
 def ensure_rail_defaults(cal: GimbalCal) -> None:
-    """空的导程和每圈脉冲用丝杆 75 mm/圈与手册 51200。counts/mm 空着时按减速比 2.5 计算。
+    """空的导程、每圈脉冲和减速比用 75、51200 和 2.5。counts/mm 一律按这三项重算。
 
-    操作者已经写下的 counts/mm 保留，不在这里覆盖。旧的 51200/75 也会留下来。
+    不再保留手填或旧版本写下的 counts/mm。没有减速比字段的旧文件按 2.5。
     """
-    from gimbal_hmi.rail import LEAD_MM_PER_REV, HANDBOOK_COUNTS_PER_REV, format_counts_per_mm
+    from gimbal_hmi.rail import (
+        HANDBOOK_COUNTS_PER_REV,
+        LEAD_MM_PER_REV,
+        MOTOR_REVS_PER_SCREW_REV,
+        counts_text_from_inputs,
+    )
 
     if not cal.lead_mm.strip():
         cal.lead_mm = str(LEAD_MM_PER_REV)
     if not cal.pulses_per_rev.strip():
         cal.pulses_per_rev = str(HANDBOOK_COUNTS_PER_REV)
-    if cal.counts_per_mm.strip():
-        return
-    try:
-        pulses = float(cal.pulses_per_rev)
-        lead = float(cal.lead_mm)
-    except ValueError:
-        return
-    if pulses <= 0 or lead <= 0:
-        return
-    cal.counts_per_mm = format_counts_per_mm(pulses, lead)
+    if not cal.reduction_ratio.strip():
+        cal.reduction_ratio = str(MOTOR_REVS_PER_SCREW_REV)
+    text, _error = counts_text_from_inputs(cal.pulses_per_rev, cal.lead_mm, cal.reduction_ratio)
+    cal.counts_per_mm = text or ""
 
 
 def load_config() -> AppConfig:
