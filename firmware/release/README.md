@@ -4,12 +4,12 @@
 
 | 项 | 值 |
 | --- | --- |
-| 源码 commit | `d9b6b6f965f7ac57dab48e5739ad481ec220e4d6` |
-| 短 SHA | `d9b6b6f` |
+| 源码 commit | `3e0a26d199feb2c3b7614065134bc23ea43fedc3` |
+| 短 SHA | `3e0a26d` |
 | 编译命令 | `pio run -e esp32-s3-rs485-can` |
-| 编译日期 | 2026-12-10（firmware.bin 生成于 10:28 UTC） |
+| 编译日期 | 2026-12-11（firmware.bin 生成于 14:19 UTC） |
 
-这次相对 `3576f33` 只增加了只读应答的数值回传，运动指令没有改。
+这次把 USB-CDC 接收缓冲加大到 4096 字节，并在 RS485 发送时继续读主机串口，避免连发配置时把 JSON 挤丢。运动指令没有改。分区表和 bootloader 与 `d9b6b6f` 相同。
 
 ## 文件
 
@@ -17,8 +17,8 @@
 | --- | ---: | --- |
 | `bootloader.bin` | 20096 | `57be7946f0ada18ae40cb1fa1e6794ac903bd97ccc0de06e0291fd2a93431e84` |
 | `partitions.bin` | 3072 | `1d9cca96de0fe07ad7fc0648b9878ddecd9ce565e38b589ad20fea698ed4c80c` |
-| `firmware.bin` | 590416 | `e592a583bee9b0c6a6c0a2405b941388e95bb9f68bac6b698e7bc01d982be6bd` |
-| `gimbal-firmware-d9b6b6f.zip` | 337449 | `c584ab8d2924b14921e933d0d05f38ba7679be5accfca112c26004db6332e071` |
+| `firmware.bin` | 590592 | `61ff3ca7b5789a4b76f7c079e11994e9ee428f1d38d991b6306e19fd2574a5c8` |
+| `gimbal-firmware-3e0a26d.zip` | 337489 | `455b4d5ba910874477da7634924af7f901d21df447d224b36d9588d66b44105a` |
 
 zip 里只有上面三个 bin，解压后在该目录烧录即可。
 
