@@ -21,6 +21,7 @@ from gimbal_hmi.calibration_read import (
     stepper_position_probe,
 )
 from gimbal_hmi.config_store import SERVO_STATIONS, SM2924_REFERENCE, AppConfig, GimbalCal, load_config, save_config
+from gimbal_hmi.firmware_update import FirmwareUpdateDialog
 from gimbal_hmi.geometry import gap_mm_from_theta, plan_servo_return_zero, theta_deg_from_gap
 from gimbal_hmi.link import SerialLink, SimLink, list_serial_ports
 from gimbal_hmi.presence import SERVO_STATIONS, STEPPER_STATIONS, command_block_reason
@@ -915,6 +916,7 @@ class GimbalApp(ttk.Window):
         self._scan_token = 0
         self._scan_after_id: str | None = None
         self._connect_token = 0
+        self._flashing = False
         self._build()
         self.after(80, self._script_tick)
 
@@ -937,6 +939,8 @@ class GimbalApp(ttk.Window):
         ttk.Button(bar, text="连接", command=self.connect_serial, bootstyle="success").pack(side=LEFT, padx=6)
         ttk.Button(bar, text="仿真", command=self.connect_sim, bootstyle="info").pack(side=LEFT)
         ttk.Button(bar, text="断开", command=self.disconnect, bootstyle="secondary-outline").pack(side=LEFT, padx=6)
+        self.firmware_button = ttk.Button(bar, text="在线升级固件", command=self.open_firmware_update)
+        self.firmware_button.pack(side=LEFT, padx=6)
         ttk.Button(bar, text="解锁", command=self.arm, bootstyle="warning").pack(side=LEFT, padx=(16, 6))
         ttk.Button(bar, text="急停", command=self.estop, bootstyle="danger").pack(side=LEFT)
         ttk.Label(bar, textvariable=self.conn_var).pack(side=RIGHT)
@@ -1296,6 +1300,27 @@ class GimbalApp(ttk.Window):
         self._finish_playback()
         self.script_status.set(self.player.message)
 
+    def stop_for_flash(self) -> None:
+        if self.recorder.recording:
+            self._set_editor(self.recorder.stop())
+            if hasattr(self, "record_button"):
+                self.record_button.configure(text="开始录制")
+            self.script_status.set("录制已停止。")
+        if self.player.state in {"running", "paused"}:
+            for payload in self.player.abort():
+                self._send_script(payload)
+            self._finish_playback()
+            self.script_status.set("升级固件，脚本已停止。")
+        self.disconnect()
+
+    def open_firmware_update(self) -> None:
+        port = self.port_var.get().strip()
+        if not port:
+            messagebox.showinfo("在线升级固件", "请先在上方选择 ESP32-S3 的 COM 口，再升级固件。", parent=self)
+            return
+        self.firmware_button.configure(state="disabled")
+        FirmwareUpdateDialog(self, port)
+
     def _finish_playback(self) -> None:
         for card in self.cards:
             card.set_locked(False)
@@ -1533,6 +1558,9 @@ class GimbalApp(ttk.Window):
         self.send(payload)
 
     def connect_serial(self) -> None:
+        if self._flashing:
+            messagebox.showinfo("串口", "正在升级固件，请等它结束再连接。", parent=self)
+            return
         port = self.port_var.get().strip()
         if not port:
             messagebox.showinfo("串口", "没有选中 CDC 设备。可以改用仿真。", parent=self)

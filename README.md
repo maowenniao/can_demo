@@ -48,7 +48,7 @@ python -m gimbal_hmi
 
 命令提示符 cmd 下激活用 `.venv\Scripts\activate.bat`。
 
-没有控制器时点「仿真」，或者什么都不连，直接在卡片里算角度。未连接时下发只留在日志里。同一窗口里有「脚本」页，用来打开、保存和回放 `.gscr`。固件不解释脚本。格式见 `docs/script.md`。
+没有控制器时点「仿真」，或者什么都不连，直接在卡片里算角度。未连接时下发只留在日志里。顶栏「在线升级固件」从 GitHub 的 `firmware/release/manifest.json` 下载当前的 `bootloader.bin`、`partitions.bin` 和 `firmware.bin`，核对每个文件的大小和 SHA256 后再烧录。烧录程序是 esptool，`requirements.txt` 里已经列入。没有安装时界面会提示运行 `py -m pip install esptool`。升级前先在 CDC 下拉框里选中 ESP32-S3 的 COM 口。点「确定」后会停止正在运行的脚本、断开串口，再下载并烧录。完成后等 2–3 秒，再点「连接」。校验对不上或下载失败时不会烧录。同一窗口里有「脚本」页，用来打开、保存和回放 `.gscr`。固件不解释脚本。格式见 `docs/script.md`。
 
 顶栏「已连接设备」列出步进站 1–4（蓝色）和舵机站 11–14（橙色）。点「刷新设备」做一次只读扫描。两台都应答是在线，都不应答是未接入，只有一台应答是异常并锁住该平台。仿真连接后可以勾选哪几台在线。协议见 `docs/host-protocol.md`。
 

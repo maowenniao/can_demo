@@ -20,7 +20,7 @@
 | `firmware.bin` | 591680 | `cfaf9d468be9d098873cc7cd973b77c0a662d59ed5cb368fbffa8b5906c507b0` |
 | `gimbal-firmware-88f408c.zip` | 338201 | `83566f71d01a2c5493931b856acb1c2f3e1e45f486e86175f7af93ff27f65426` |
 
-zip 里只有上面三个 bin，解压后在该目录烧录即可。
+zip 里只有上面三个 bin，解压后在该目录烧录即可。`manifest.json` 给桌面「在线升级固件」用，里面是同一份提交号、烧录参数，以及这三个 bin 的大小和 SHA256。
 
 ## 烧录
 

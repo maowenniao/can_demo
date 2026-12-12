@@ -1,0 +1,28 @@
+{
+  "firmware_commit": "88f408c",
+  "chip": "esp32s3",
+  "baud": 460800,
+  "flash_mode": "dio",
+  "flash_freq": "80m",
+  "flash_size": "16MB",
+  "files": [
+    {
+      "name": "bootloader.bin",
+      "offset": "0x0",
+      "size": 20096,
+      "sha256": "57be7946f0ada18ae40cb1fa1e6794ac903bd97ccc0de06e0291fd2a93431e84"
+    },
+    {
+      "name": "partitions.bin",
+      "offset": "0x8000",
+      "size": 3072,
+      "sha256": "1d9cca96de0fe07ad7fc0648b9878ddecd9ce565e38b589ad20fea698ed4c80c"
+    },
+    {
+      "name": "firmware.bin",
+      "offset": "0x10000",
+      "size": 591680,
+      "sha256": "cfaf9d468be9d098873cc7cd973b77c0a662d59ed5cb368fbffa8b5906c507b0"
+    }
+  ]
+}

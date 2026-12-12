@@ -1,0 +1,393 @@
+"""从 GitHub 下载已核对的烧录文件，再用 esptool 写入 ESP32-S3。"""
+
+from __future__ import annotations
+
+import hashlib
+import importlib.util
+import json
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import tkinter as tk
+import urllib.error
+import urllib.request
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Callable
+
+import ttkbootstrap as ttk
+from ttkbootstrap.constants import BOTH, END, LEFT, RIGHT, X
+from ttkbootstrap.widgets.scrolled import ScrolledText
+
+MANIFEST_URL = "https://raw.githubusercontent.com/maowenniao/can_demo/main/firmware/release/manifest.json"
+RELEASE_URL = "https://raw.githubusercontent.com/maowenniao/can_demo/main/firmware/release"
+HTTP_TIMEOUT_S = 20.0
+DOWNLOAD_TIMEOUT_S = 60.0
+FLASH_ORDER = (
+    ("bootloader.bin", 0x0, "0x0"),
+    ("partitions.bin", 0x8000, "0x8000"),
+    ("firmware.bin", 0x10000, "0x10000"),
+)
+BOARD_CHIP = "esp32s3"
+BOARD_BAUD = 460800
+BOARD_FLASH_MODE = "dio"
+BOARD_FLASH_FREQ = "80m"
+BOARD_FLASH_SIZE = "16MB"
+ESPTOOL_INSTALL = "py -m pip install esptool"
+
+
+class FirmwareUpdateError(Exception):
+    """升级中止。消息可以直接显示给操作者。"""
+
+
+@dataclass(frozen=True)
+class ReleaseFile:
+    name: str
+    offset: int
+    offset_text: str
+    size: int
+    sha256: str
+
+
+@dataclass(frozen=True)
+class ReleaseManifest:
+    firmware_commit: str
+    chip: str
+    baud: int
+    flash_mode: str
+    flash_freq: str
+    flash_size: str
+    files: tuple[ReleaseFile, ...]
+
+    def file(self, name: str) -> ReleaseFile:
+        for item in self.files:
+            if item.name == name:
+                return item
+        raise FirmwareUpdateError(f"固件清单里没有 {name}。")
+
+
+def esptool_install_hint() -> str:
+    return f"没有安装 esptool。请在桌面环境里运行：{ESPTOOL_INSTALL}"
+
+
+def probe_esptool() -> str | None:
+    if importlib.util.find_spec("esptool") is None:
+        return esptool_install_hint()
+    return None
+
+
+def _offset(value: object) -> int:
+    if isinstance(value, int) and not isinstance(value, bool):
+        return value
+    text = str(value).strip()
+    try:
+        return int(text, 0)
+    except ValueError as exc:
+        raise FirmwareUpdateError(f"固件清单里的烧录地址无法识别：{text}") from exc
+
+
+def parse_manifest(raw: object) -> ReleaseManifest:
+    if not isinstance(raw, dict):
+        raise FirmwareUpdateError("固件清单不是 JSON 对象。")
+    try:
+        commit = str(raw["firmware_commit"]).strip()
+        chip = str(raw["chip"]).strip()
+        baud = int(raw["baud"])
+        flash_mode = str(raw["flash_mode"]).strip()
+        flash_freq = str(raw["flash_freq"]).strip()
+        flash_size = str(raw["flash_size"]).strip()
+        listed = raw["files"]
+    except (KeyError, TypeError, ValueError) as exc:
+        raise FirmwareUpdateError("固件清单缺少烧录所需的字段。") from exc
+    if not commit or not isinstance(listed, list):
+        raise FirmwareUpdateError("固件清单缺少版本或文件列表。")
+    if (chip, baud, flash_mode, flash_freq, flash_size) != (
+        BOARD_CHIP,
+        BOARD_BAUD,
+        BOARD_FLASH_MODE,
+        BOARD_FLASH_FREQ,
+        BOARD_FLASH_SIZE,
+    ):
+        raise FirmwareUpdateError("固件清单与这块 ESP32-S3 的烧录参数不一致，已中止。")
+    by_name: dict[str, ReleaseFile] = {}
+    for item in listed:
+        if not isinstance(item, dict):
+            raise FirmwareUpdateError("固件清单里的文件项不是对象。")
+        try:
+            name = str(item["name"]).strip()
+            size = int(item["size"])
+            digest = str(item["sha256"]).strip().lower()
+            offset = _offset(item["offset"])
+        except (KeyError, TypeError, ValueError) as exc:
+            raise FirmwareUpdateError("固件清单里的文件项缺少名称、地址、大小或校验和。") from exc
+        if size < 0 or len(digest) != 64 or any(ch not in "0123456789abcdef" for ch in digest):
+            raise FirmwareUpdateError(f"{name or '文件'} 的大小或 SHA256 无效。")
+        by_name[name] = ReleaseFile(name, offset, "", size, digest)
+    files: list[ReleaseFile] = []
+    for name, offset, text in FLASH_ORDER:
+        item = by_name.get(name)
+        if item is None or item.offset != offset:
+            raise FirmwareUpdateError(f"固件清单里的 {name} 地址不是 {text}。")
+        files.append(ReleaseFile(name, offset, text, item.size, item.sha256))
+    return ReleaseManifest(commit, chip, baud, flash_mode, flash_freq, flash_size, tuple(files))
+
+
+def _read_url(url: str, timeout: float, opener) -> bytes:
+    request = urllib.request.Request(url, headers={"User-Agent": "gimbal-hmi"})
+    try:
+        with opener(request, timeout=timeout) as response:
+            return response.read()
+    except urllib.error.HTTPError as exc:
+        raise FirmwareUpdateError(f"GitHub 返回 {exc.code}，没有拿到 {url.rsplit('/', 1)[-1]}。") from exc
+    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        raise FirmwareUpdateError(f"连不上 GitHub（{exc}）。请检查网络后重试。") from exc
+
+
+def fetch_manifest(
+    url: str = MANIFEST_URL,
+    timeout: float = HTTP_TIMEOUT_S,
+    opener=urllib.request.urlopen,
+) -> ReleaseManifest:
+    body = _read_url(url, timeout, opener)
+    try:
+        payload = json.loads(body.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise FirmwareUpdateError("固件清单不是有效的 JSON。") from exc
+    return parse_manifest(payload)
+
+
+def file_url(name: str) -> str:
+    return f"{RELEASE_URL}/{name}"
+
+
+def verify_bytes(name: str, data: bytes, size: int, sha256: str) -> None:
+    digest = hashlib.sha256(data).hexdigest()
+    if len(data) != size:
+        raise FirmwareUpdateError(f"{name} 大小是 {len(data)} 字节，清单要求 {size} 字节。已中止，不会烧录。")
+    if digest != sha256:
+        raise FirmwareUpdateError(f"{name} 的 SHA256 与清单不符。已中止，不会烧录。")
+
+
+def download_verified(
+    manifest: ReleaseManifest,
+    directory: Path,
+    *,
+    opener=urllib.request.urlopen,
+    timeout: float = DOWNLOAD_TIMEOUT_S,
+    on_status: Callable[[str], None] | None = None,
+) -> dict[str, Path]:
+    directory.mkdir(parents=True, exist_ok=True)
+    paths: dict[str, Path] = {}
+    for item in manifest.files:
+        if on_status:
+            on_status(f"正在下载 {item.name}")
+        data = _read_url(file_url(item.name), timeout, opener)
+        verify_bytes(item.name, data, item.size, item.sha256)
+        path = directory / item.name
+        path.write_bytes(data)
+        stored = path.read_bytes()
+        verify_bytes(item.name, stored, item.size, item.sha256)
+        paths[item.name] = path
+        if on_status:
+            on_status(f"{item.name} 已核对，{item.size} 字节。")
+    return paths
+
+
+def build_esptool_argv(port: str, manifest: ReleaseManifest, paths: dict[str, Path]) -> list[str]:
+    argv = [
+        sys.executable,
+        "-m",
+        "esptool",
+        "--chip",
+        manifest.chip,
+        "--port",
+        port,
+        "--baud",
+        str(manifest.baud),
+        "--before",
+        "default_reset",
+        "--after",
+        "hard_reset",
+        "write_flash",
+        "-z",
+        "--flash_mode",
+        manifest.flash_mode,
+        "--flash_freq",
+        manifest.flash_freq,
+        "--flash_size",
+        manifest.flash_size,
+    ]
+    for item in manifest.files:
+        if item.name not in paths:
+            raise FirmwareUpdateError(f"缺少已核对的 {item.name}，不会烧录。")
+        argv.extend((item.offset_text, str(paths[item.name])))
+    return argv
+
+
+def run_esptool(argv: list[str], on_line: Callable[[str], None], popen=subprocess.Popen) -> int:
+    try:
+        process = popen(argv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
+    except FileNotFoundError as exc:
+        raise FirmwareUpdateError(esptool_install_hint()) from exc
+    if process.stdout is None:
+        raise FirmwareUpdateError("esptool 没有输出，烧录已中止。")
+    collected: list[str] = []
+    for line in process.stdout:
+        text = line.rstrip("\n")
+        collected.append(text)
+        on_line(text)
+    code = process.wait()
+    blob = "\n".join(collected)
+    if "No module named esptool" in blob:
+        raise FirmwareUpdateError(esptool_install_hint())
+    if code != 0:
+        raise FirmwareUpdateError(f"烧录失败，esptool 退出码 {code}。")
+    return code
+
+
+def flash_release(
+    port: str,
+    manifest: ReleaseManifest,
+    *,
+    opener=urllib.request.urlopen,
+    popen=subprocess.Popen,
+    probe: Callable[[], str | None] = probe_esptool,
+    on_line: Callable[[str], None] | None = None,
+) -> None:
+    missing = probe()
+    if missing:
+        raise FirmwareUpdateError(missing)
+
+    def status(text: str) -> None:
+        if on_line:
+            on_line(text)
+
+    directory = Path(tempfile.mkdtemp(prefix="gimbal-fw-"))
+    try:
+        paths = download_verified(manifest, directory, opener=opener, on_status=status)
+        argv = build_esptool_argv(port, manifest, paths)
+        status("开始烧录。请保持 USB 连接，不要拔线。")
+        run_esptool(argv, status, popen=popen)
+    finally:
+        shutil.rmtree(directory, ignore_errors=True)
+
+
+class FirmwareUpdateDialog(ttk.Toplevel):
+    def __init__(self, app, port: str, *, autoload: bool = True) -> None:
+        super().__init__(app)
+        self.app = app
+        self.port = port
+        self.title("在线升级固件")
+        self.resizable(False, False)
+        self.transient(app)
+        self._manifest: ReleaseManifest | None = None
+        self._busy = False
+        self.summary = tk.StringVar(value="正在从 GitHub 读取固件清单…")
+        frame = ttk.Frame(self, padding=16)
+        frame.pack(fill=BOTH, expand=True)
+        ttk.Label(frame, textvariable=self.summary, wraplength=520, justify="left").pack(anchor="w")
+        self.log = ScrolledText(frame, height=12, width=72, auto_hide=True)
+        self.log.pack(fill=BOTH, expand=True, pady=(10, 0))
+        row = ttk.Frame(frame)
+        row.pack(fill=X, pady=(12, 0))
+        self.cancel_button = ttk.Button(row, text="取消", command=self.close)
+        self.cancel_button.pack(side=RIGHT)
+        self.ok_button = ttk.Button(row, text="确定", command=self.confirm, bootstyle="warning", state="disabled")
+        self.ok_button.pack(side=RIGHT, padx=(0, 8))
+        self.protocol("WM_DELETE_WINDOW", self.close)
+        self.bind("<Escape>", lambda _event: self.close())
+        self.update_idletasks()
+        self.geometry(f"+{app.winfo_rootx() + 70}+{app.winfo_rooty() + 80}")
+        if autoload:
+            threading.Thread(target=self._load_remote, name="gimbal-fw-manifest", daemon=True).start()
+
+    def show_manifest(self, manifest: ReleaseManifest) -> None:
+        self._manifest = manifest
+        lines = [
+            f"远程固件 {manifest.firmware_commit}",
+            f"芯片 {manifest.chip}，波特率 {manifest.baud}，{manifest.flash_mode}，{manifest.flash_freq}，{manifest.flash_size}",
+        ]
+        for item in manifest.files:
+            lines.append(f"{item.name}  {item.offset_text}  {item.size} 字节")
+        lines.append(f"将烧录到 {self.port}。点「确定」后会停止脚本、断开串口，再下载、校验并烧录。")
+        self.summary.set("\n".join(lines))
+        if not self._busy:
+            self.ok_button.configure(state="normal")
+
+    def append(self, text: str) -> None:
+        self.log.insert(END, text + "\n")
+        self.log.see(END)
+        writer = getattr(self.app, "_write_log", None)
+        if writer is not None:
+            writer(text)
+
+    def _post(self, fn: Callable[[], None]) -> None:
+        try:
+            if self.winfo_exists():
+                self.after(0, fn)
+        except tk.TclError:
+            return
+
+    def _load_remote(self) -> None:
+        try:
+            manifest = fetch_manifest()
+        except FirmwareUpdateError as exc:
+            self._post(lambda message=str(exc): self._show_error(message))
+            return
+        self._post(lambda found=manifest: self.show_manifest(found))
+
+    def _show_error(self, message: str) -> None:
+        self._busy = False
+        if hasattr(self.app, "_flashing"):
+            self.app._flashing = False
+        self.summary.set(message)
+        self.append(message)
+        self.ok_button.configure(state="disabled" if self._manifest is None else "normal")
+        self.cancel_button.configure(state="normal")
+
+    def confirm(self) -> None:
+        if self._manifest is None or self._busy:
+            return
+        self._busy = True
+        if hasattr(self.app, "_flashing"):
+            self.app._flashing = True
+        self.ok_button.configure(state="disabled")
+        self.cancel_button.configure(state="disabled")
+        self.app.stop_for_flash()
+        self.append("已断开串口。")
+        manifest = self._manifest
+        threading.Thread(
+            target=lambda: self._flash(manifest),
+            name="gimbal-fw-flash",
+            daemon=True,
+        ).start()
+
+    def _flash(self, manifest: ReleaseManifest) -> None:
+        try:
+            flash_release(self.port, manifest, on_line=lambda line: self._post(lambda text=line: self.append(text)))
+        except FirmwareUpdateError as exc:
+            self._post(lambda message=str(exc): self._show_error(message))
+            return
+        self._post(self._show_success)
+
+    def _show_success(self) -> None:
+        self._busy = False
+        if hasattr(self.app, "_flashing"):
+            self.app._flashing = False
+        message = "升级成功。请等待 2–3 秒，再点「连接」。"
+        self.summary.set(message)
+        self.append(message)
+        self.ok_button.configure(state="disabled")
+        self.cancel_button.configure(state="normal")
+        if hasattr(self.app, "conn_var"):
+            self.app.conn_var.set(message)
+
+    def close(self) -> None:
+        if self._busy:
+            return
+        button = getattr(self.app, "firmware_button", None)
+        if button is not None:
+            button.configure(state="normal")
+        self.destroy()
