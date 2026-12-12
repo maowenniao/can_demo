@@ -1,5 +1,7 @@
 {
-  "firmware_commit": "fe507e4d85e7f0064ffe8fe523f0bede02caa96a",
+  "firmware_commit": "f48b6a72375963753e373c9a3e2691ec736c61ed",
+  "version": "2026.12.12",
+  "notes": "上报固件版本。左限位回零后清零，走到指定毫米时自动选择方向。",
   "chip": "esp32s3",
   "baud": 460800,
   "flash_mode": "dio",
@@ -21,8 +23,8 @@
     {
       "name": "firmware.bin",
       "offset": "0x10000",
-      "size": 599728,
-      "sha256": "8bc635442e6338a2ff08400c7260a904c175d9cb95a5fde23111a831ea16497b"
+      "size": 600384,
+      "sha256": "419f8718e7306eefc14af2debcdf8114bddfcb974aa5791b0adb62302259f8c2"
     }
   ]
 }
