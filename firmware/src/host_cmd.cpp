@@ -2,6 +2,7 @@
 
 #include "bus_scan.h"
 #include "calib.h"
+#include "fw_version.h"
 #include "geometry.h"
 #include "json_mini.h"
 #include "modbus_rtu.h"
@@ -91,7 +92,8 @@ Result handle_line(Runtime& runtime, const std::string& line) {
   const std::string cmd = obj.str("cmd");
   if (cmd == "ping") {
     result.json = std::string("{\"evt\":\"ack\",\"cmd\":\"ping\",\"ok\":true,\"bus\":\"rs485\",\"armed\":") +
-                  (runtime.armed ? "true" : "false") + "}";
+                  (runtime.armed ? "true" : "false") + ",\"fw_version\":" + FW_VERSION +
+                  ",\"fw_commit\":" + FW_COMMIT + "}";
     return result;
   }
   if (cmd == "arm") {

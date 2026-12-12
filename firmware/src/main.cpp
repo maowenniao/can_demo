@@ -7,6 +7,7 @@
 #include "board_config.h"
 #include "bus_scan.h"
 #include "calib.h"
+#include "fw_version.h"
 #include "host_cmd.h"
 #include "json_mini.h"
 #include "modbus_rtu.h"
@@ -278,10 +279,12 @@ void setup() {
       !Serial1.setMode(UART_MODE_RS485_HALF_DUPLEX)) {
     Serial.println("{\"evt\":\"err\",\"code\":\"rs485_mode\",\"msg\":\"GPIO21 半双工方向没有打开\"}");
   }
-  Serial.println(
-      "{\"evt\":\"hello\",\"fw\":\"0.2.0\",\"board\":\"ESP32-S3-RS485-CAN\",\"sku\":32154,"
-      "\"bus\":\"rs485\",\"rs485_en\":21,\"baud\":115200,\"stepper_stations\":[1,2,3,4],"
-      "\"servo_stations\":[11,12,13,14],\"armed\":false,\"cdc\":\"jsonl\"}");
+  const std::string hello = std::string("{\"evt\":\"hello\",\"fw\":\"0.2.0\",\"fw_version\":") + FW_VERSION +
+                            ",\"fw_commit\":" + FW_COMMIT +
+                            ",\"board\":\"ESP32-S3-RS485-CAN\",\"sku\":32154,"
+                            "\"bus\":\"rs485\",\"rs485_en\":21,\"baud\":115200,\"stepper_stations\":[1,2,3,4],"
+                            "\"servo_stations\":[11,12,13,14],\"armed\":false,\"cdc\":\"jsonl\"}";
+  Serial.println(hello.c_str());
   g_scan.start(g_runtime);
   emit_scan_event();
 }

@@ -6,6 +6,7 @@
 #include "bus_scan.h"
 #include "calib.h"
 #include "geometry.h"
+#include "fw_version.h"
 #include "host_cmd.h"
 #include "modbus_rtu.h"
 #include "rail_job.h"
@@ -33,6 +34,13 @@ static std::string hex(const std::vector<uint8_t>& bytes) {
 }
 
 int main() {
+  hostcmd::Runtime version_runtime;
+  auto ping = hostcmd::handle_line(version_runtime, "{\"cmd\":\"ping\"}");
+  expect(ping.actions.empty(), "ping has no bus frame");
+  expect(ping.json.find(std::string("\"fw_version\":") + FW_VERSION) != std::string::npos, "ping fw_version");
+  expect(ping.json.find(std::string("\"fw_commit\":") + FW_COMMIT) != std::string::npos, "ping fw_commit");
+  expect(ping.json.find("\"armed\":false") != std::string::npos, "ping reports armed");
+
   auto abs_frame = modbus::write_multiple(
       1, 0x00F2,
       reinterpret_cast<const uint8_t*>("\x00\x64\x07\xD0\x00\x07\xD0\x00"), 8, modbus::kCrcLowFirst);
