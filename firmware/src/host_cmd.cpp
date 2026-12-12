@@ -5,6 +5,7 @@
 #include "geometry.h"
 #include "json_mini.h"
 #include "modbus_rtu.h"
+#include "rail_job.h"
 
 #include <math.h>
 
@@ -128,14 +129,15 @@ Result handle_line(Runtime& runtime, const std::string& line) {
     result.abort_calib = true;
     result.abort_scan = true;
     result.clear_queue = true;
+    railjob::shared_machine().abort();
     result.json =
         "{\"evt\":\"ack\",\"cmd\":\"estop\",\"ok\":true,\"armed\":false,\"note\":\"在线步进各发一次 "
         "0xFC；未接入的不进入队列。正在进行的单台校准会停掉\"}";
     return result;
   }
   if (cmd == "scan") {
-    if (calib::shared_machine().active()) {
-      result.json = err("calib_busy", "正在校准，扫描先不开始");
+    if (calib::shared_machine().active() || railjob::shared_machine().active()) {
+      result.json = err("calib_busy", "正在校准、回零或走到目标，扫描先不开始");
       return result;
     }
     runtime.scanning = true;
@@ -281,6 +283,10 @@ Result handle_line(Runtime& runtime, const std::string& line) {
         result.abort_calib = true;
         result.clear_queue = true;
       }
+      if (railjob::shared_machine().active() && railjob::shared_machine().gimbal() == index + 1) {
+        railjob::shared_machine().abort();
+        result.clear_queue = true;
+      }
     } else if (op == "calibrate") {
       if (!runtime.armed) {
         result.json = err("not_armed", "请先解锁");
@@ -288,6 +294,10 @@ Result handle_line(Runtime& runtime, const std::string& line) {
       }
       if (calib::shared_machine().active() && calib::shared_machine().gimbal() != index + 1) {
         result.json = err("calib_busy", "另一台正在校准，这一笔不会带动它");
+        return result;
+      }
+      if (railjob::shared_machine().active()) {
+        result.json = err("calib_busy", "正在回零或走到目标，校准先不开始");
         return result;
       }
       double dir = 0;
@@ -309,6 +319,8 @@ Result handle_line(Runtime& runtime, const std::string& line) {
       frame = modbus::write_single(station, 0x0004, 0x0001, kCrc);
     } else if (op == "read_pos") {
       frame = modbus::read_input(station, 0x002A, 2, kCrc);
+    } else if (op == "zero_pos") {
+      frame = modbus::write_single(station, 0x00F8, 0x0001, kCrc);
     } else if (op == "read_arrived") {
       frame = modbus::read_input(station, 0x0030, 1, kCrc);
     } else if (op == "read_status") {
@@ -384,6 +396,21 @@ Result handle_line(Runtime& runtime, const std::string& line) {
         result.json = err("unlimited_home", "限位电流只用于无限位回零，本项目不写该字段");
         return result;
       }
+      if (kind == 2) {
+        if (!runtime.armed) {
+          result.json = err("not_armed", "运动被拒绝：请先解锁。急停、停止和读取不受此限");
+          return result;
+        }
+        if (railjob::shared_machine().active() || calib::shared_machine().active()) {
+          result.json = err("calib_busy", "正在校准、回零或走到目标，这一笔先不发");
+          return result;
+        }
+        const railjob::Output first = railjob::shared_machine().start_home(
+            index + 1, station, static_cast<uint8_t>(dir), static_cast<uint16_t>(speed));
+        result.actions.push_back(modbus_action(index + 1, station, first.frame));
+        result.json = ack_adu("stepper", index + 1, station, "home_limit", first.frame);
+        return result;
+      }
       const uint32_t rpm = static_cast<uint32_t>(speed);
       const uint8_t data[8] = {
           static_cast<uint8_t>(kind),
@@ -396,7 +423,56 @@ Result handle_line(Runtime& runtime, const std::string& line) {
           0,
       };
       frame = modbus::write_multiple(station, 0x0091, data, 8, kCrc);
-    } else if (op == "abs" || op == "rel" || op == "abs_mm" || op == "abs_rev") {
+    } else if (op == "abs_mm") {
+      double acc = 0;
+      double speed = 0;
+      double mm = 0;
+      double supplied_dir = 0;
+      if (!obj.number("acc", acc) || !obj.number("speed_rpm", speed)) {
+        result.json = err("bad_motion", "毫米运动需要 acc、speed_rpm");
+        return result;
+      }
+      if (obj.has("dir") && !obj.is_null("dir")) {
+        if (!obj.number("dir", supplied_dir) || (supplied_dir != 0 && supplied_dir != 1)) {
+          result.json = err("bad_motion", "dir 只能是 0（正转）或 1（反转）");
+          return result;
+        }
+      }
+      if (!runtime.gimbal[index].counts_per_mm_set) {
+        result.json = err("no_mm", "没有实测传动比或两端标定，拒绝把毫米换成计数。51200 只表示一圈");
+        return result;
+      }
+      if (!obj.number("mm", mm)) {
+        result.json = err("bad_motion", "毫米运动需要 mm");
+        return result;
+      }
+      if (mm < 0 || mm > 2000) {
+        result.json = err("soft_limit", "毫米目标必须在 0–2000。0 是左限位，2000 是右限位");
+        return result;
+      }
+      if (!runtime.homed[index]) {
+        result.json = err("not_homed", "请先做左有限位回零，当前位置还没有清零");
+        return result;
+      }
+      if (!runtime.armed) {
+        result.json = err("not_armed", "运动被拒绝：请先解锁。急停、停止和读取不受此限");
+        return result;
+      }
+      if (acc < 1 || acc > 200 || speed < 0 || speed > 6000) {
+        result.json = err("bad_motion", "正常运行加减速度须为 1–200，0 是直接启动；速度 0–6000 RPM");
+        return result;
+      }
+      if (railjob::shared_machine().active() || calib::shared_machine().active()) {
+        result.json = err("calib_busy", "正在校准、回零或走到目标，这一笔先不发");
+        return result;
+      }
+      const railjob::Output first = railjob::shared_machine().start_move(
+          index + 1, station, static_cast<uint8_t>(acc), static_cast<uint16_t>(speed), mm,
+          runtime.gimbal[index].counts_per_mm);
+      result.actions.push_back(modbus_action(index + 1, station, first.frame));
+      result.json = ack_adu("stepper", index + 1, station, "abs_mm", first.frame);
+      return result;
+    } else if (op == "abs" || op == "rel" || op == "abs_rev") {
       motion = true;
       double dir = 0;
       double acc = 0;
@@ -406,22 +482,11 @@ Result handle_line(Runtime& runtime, const std::string& line) {
         result.json = err("bad_motion", "位置指令需要 dir、acc、speed_rpm");
         return result;
       }
-      if (op == "abs_mm") {
-        double mm = 0;
-        if (!runtime.gimbal[index].counts_per_mm_set) {
-          result.json = err("no_mm", "没有实测传动比或两端标定，拒绝把毫米换成计数。51200 只表示一圈");
-          return result;
-        }
-        if (!obj.number("mm", mm)) {
-          result.json = err("bad_motion", "毫米运动需要 mm");
-          return result;
-        }
-        if (mm < 0 || mm > 2000) {
-          result.json = err("soft_limit", "毫米目标必须在 0–2000。0 是左限位，2000 是右限位");
-          return result;
-        }
-        pulses = mm * runtime.gimbal[index].counts_per_mm;
-      } else if (op == "abs_rev") {
+      if (dir != 0 && dir != 1) {
+        result.json = err("bad_motion", "dir 只能是 0（正转）或 1（反转）");
+        return result;
+      }
+      if (op == "abs_rev") {
         double revs = 0;
         if (!obj.number("revs", revs)) {
           result.json = err("bad_motion", "按圈运动需要 revs");
@@ -430,10 +495,6 @@ Result handle_line(Runtime& runtime, const std::string& line) {
         pulses = revs * 51200.0;
       } else if (!obj.number("pulses", pulses)) {
         result.json = err("bad_motion", "计数运动需要 pulses");
-        return result;
-      }
-      if (dir != 0 && dir != 1) {
-        result.json = err("bad_motion", "dir 只能是 0（正转）或 1（反转）");
         return result;
       }
       if (acc < 1 || acc > 200 || speed < 0 || speed > 6000 || pulses < 0 || pulses > 4294967295.0) {

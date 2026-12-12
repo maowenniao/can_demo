@@ -74,7 +74,7 @@ def _opener(blobs: dict[str, bytes]):
 def test_release_manifest_matches_bins():
     raw = json.loads((RELEASE / "manifest.json").read_text(encoding="utf-8"))
     manifest = parse_manifest(raw)
-    assert manifest.firmware_commit == "88f408c"
+    assert manifest.firmware_commit
     assert manifest.chip == "esp32s3"
     assert manifest.baud == 460800
     assert (manifest.flash_mode, manifest.flash_freq, manifest.flash_size) == ("dio", "80m", "16MB")

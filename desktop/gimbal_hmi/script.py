@@ -520,7 +520,11 @@ class Player:
         done = False
         if pending.kind == "home" and event.get("home_status") == 2:
             done = True
+        if pending.kind == "home" and event.get("evt") == "homed" and event.get("ok") is True:
+            done = True
         if pending.kind == "rail" and event.get("arrived") == 1:
+            done = True
+        if pending.kind == "rail" and event.get("evt") == "rail_move" and event.get("ok") is True:
             done = True
         position = event.get("position")
         if pending.kind == "servo" and position is not None and int(position) == pending.expected_counts:

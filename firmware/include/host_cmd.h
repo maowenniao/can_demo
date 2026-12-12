@@ -55,6 +55,8 @@ struct Runtime {
   GimbalSetup gimbal[4];
   LinkState stepper_link[4] = {kLinkUnknown, kLinkUnknown, kLinkUnknown, kLinkUnknown};
   LinkState servo_link[4] = {kLinkUnknown, kLinkUnknown, kLinkUnknown, kLinkUnknown};
+  bool homed[4] = {false, false, false, false};
+  uint8_t home_dir[4] = {0, 0, 0, 0};
   Runtime();
 };
 

@@ -41,7 +41,7 @@ def _dim(color: str) -> str:
 
 
 PULSE_HINT = (
-    "绝对位置按计数。51200 计数 = 电机一圈。\n"
+    "51200 计数 = 电机一圈。\n"
     "导程 75 mm/圈（丝杆）。减速比 2.5：电机 2.5 圈，丝杆 1 圈，导轨 30 mm。\n"
     "加减速度必须是 1–200。"
 )
@@ -169,22 +169,18 @@ class GimbalCard(ttk.Labelframe):
         servo_buttons.pack(fill=X, pady=(8, 0))
         self._flat_button(servo_buttons, "由间隙算角度", self.compute_from_gap, 0, 0)
         self._flat_button(servo_buttons, "由角度算间隙", self.compute_from_theta, 0, 1)
-        self._flat_button(servo_buttons, "下发距离模式", self.send_distance, 1, 0)
-        self._flat_button(servo_buttons, "设置零位", self.set_servo_zero, 1, 1)
-        self._flat_button(servo_buttons, "回零位", self.return_servo_zero, 2, 0)
-        tk.Label(servo_buttons, text="回到 θ = 0°", bg=SERVO_BG, fg=SERVO_FG).grid(
-            row=2, column=1, sticky="w", padx=4
-        )
+        self._flat_button(servo_buttons, "设置零位", self.set_servo_zero, 1, 0)
+        self._prominent_button(servo, "下发距离模式", self.send_distance, "#fff4e0", "#3d2a12")
+        self._prominent_button(servo, "回零位", self.return_servo_zero, "#f3d7a1", "#3d2a12")
 
         step = self._block(columns, "直线导轨 / 步进", STEPPER_BG, STEPPER_FG)
         step.grid(row=0, column=1, sticky="nsew", padx=(4, 0))
         self.dir_var = tk.StringVar(value="0 正转")
         self.acc_var = tk.StringVar()
         self.speed_var = tk.StringVar()
-        self.pulses_var = tk.StringVar()
         self.target_mm_var = tk.StringVar()
         self.mm_s_var = tk.StringVar()
-        self.position_var = tk.StringVar(value="当前位置未知")
+        self.position_var = tk.StringVar(value="当前位置: 未归零")
         self.hint_label = tk.Label(
             step,
             text=PULSE_HINT,
@@ -210,13 +206,12 @@ class GimbalCard(ttk.Labelframe):
         step.bind("<Configure>", self._fit_hint, add="+")
         dir_row = tk.Frame(step, bg=STEPPER_BG)
         dir_row.pack(fill=X, pady=2)
-        tk.Label(dir_row, text="方向", bg=STEPPER_BG, fg=STEPPER_FG).pack(side=LEFT)
+        tk.Label(dir_row, text="左归零方向", bg=STEPPER_BG, fg=STEPPER_FG).pack(side=LEFT)
         ttk.Combobox(
             dir_row, textvariable=self.dir_var, values=("0 正转", "1 反转"), width=10, state="readonly"
         ).pack(side=LEFT, padx=4)
         self._inline(step, "加速度", self.acc_var, STEPPER_BG, STEPPER_FG)
         self._inline(step, "速度 RPM", self.speed_var, STEPPER_BG, STEPPER_FG)
-        self._inline(step, "脉冲", self.pulses_var, STEPPER_BG, STEPPER_FG)
         move = tk.Frame(step, bg=STEPPER_BG)
         move.pack(fill=X, pady=(6, 0))
         tk.Label(move, text="距零点 mm", bg=STEPPER_BG, fg=STEPPER_FG).pack(side=LEFT)
@@ -227,25 +222,22 @@ class GimbalCard(ttk.Labelframe):
         speed_entry = ttk.Entry(move, textvariable=self.mm_s_var, width=8)
         speed_entry.pack(side=LEFT, padx=4)
         self.motion_entries.append(speed_entry)
-        move_button = ttk.Button(move, text="运动", command=self.move_to_position, bootstyle="secondary-outline")
-        move_button.pack(side=LEFT, padx=4)
-        self.motion_buttons.append(move_button)
         self.position_label = tk.Label(
             step,
             textvariable=self.position_var,
             justify="left",
             anchor="w",
             bg=STEPPER_BG,
-            fg=STEPPER_FG,
+            fg="#fff8e8",
+            font=(self.app.font[0], 12, "bold"),
         )
-        self.position_label.pack(anchor="w", fill=X, pady=(4, 0))
+        self.position_label.pack(anchor="w", fill=X, pady=(8, 2))
+        self._prominent_button(step, "运动到距零点 mm", self.move_to_position, "#f4f8ff", "#10233f")
+        self._prominent_button(step, "左有限位回零", lambda: self.home_limit(2), "#d7e6fb", "#10233f")
+        self._prominent_button(step, "停止", self.send_stop, "#8f1d1d", "#fff8f6")
         step_buttons = tk.Frame(step, bg=STEPPER_BG)
-        step_buttons.pack(fill=X, pady=(6, 0))
-        self._flat_button(step_buttons, "绝对位置", self.send_absolute, 0, 0)
-        self._flat_button(step_buttons, "停止", self.send_stop, 0, 1)
-        self._flat_button(step_buttons, "读到位", self.read_arrived, 0, 2)
-        self._flat_button(step_buttons, "开启两端限位", self.enable_limits, 1, 0)
-        self._flat_button(step_buttons, "左有限位回零", lambda: self.home_limit(2), 1, 1)
+        step_buttons.pack(fill=X, pady=(4, 0))
+        self._flat_button(step_buttons, "读到位", self.read_arrived, 0, 0)
         self.bind("<Configure>", self._fit_status, add="+")
         self.draw()
 
@@ -253,6 +245,24 @@ class GimbalCard(ttk.Labelframe):
         block = tk.Frame(parent, bg=bg, padx=8, pady=8, highlightthickness=1, highlightbackground=fg)
         tk.Label(block, text=title, bg=bg, fg=fg, font=(self.app.font[0], 11, "bold")).pack(anchor="w", pady=(0, 4))
         return block
+
+    def _prominent_button(self, parent, text: str, command, bg: str, fg: str) -> None:
+        button = tk.Button(
+            parent,
+            text=text,
+            command=command,
+            font=(self.app.font[0], 13, "bold"),
+            bg=bg,
+            fg=fg,
+            activebackground=bg,
+            activeforeground=fg,
+            relief="raised",
+            bd=2,
+            padx=8,
+            pady=4,
+        )
+        button.pack(fill=X, pady=3, ipady=2)
+        self.motion_buttons.append(button)
 
     def _flat_button(self, parent, text: str, command, row: int, column: int) -> None:
         button = ttk.Button(parent, text=text, command=command, bootstyle="secondary-outline")
@@ -397,35 +407,34 @@ class GimbalCard(ttk.Labelframe):
             }
         )
 
-    def send_absolute(self) -> None:
-        try:
-            direction = int(self.dir_var.get().split()[0])
-            acc = int(float(self.acc_var.get()))
-            speed = int(float(self.speed_var.get()))
-            pulses = int(float(self.pulses_var.get()))
-        except ValueError:
-            self.status.set("绝对位置需要方向、加速度、速度和脉冲。脉冲没有默认值。")
-            return
-        if acc < 1 or acc > 200:
-            self.status.set("正常运行加减速度须为 1–200。0 是直接启动，不下发。")
-            return
-        if self.app.link is not None and self.app.armed.get():
-            self.app.record_pulses(self.index, pulses)
-        self.app.send(
-            {
-                "cmd": "stepper",
-                "gimbal": self.index + 1,
-                "op": "abs",
-                "dir": direction,
-                "acc": acc,
-                "speed_rpm": speed,
-                "pulses": pulses,
-            }
-        )
-
     def note_rail_position(self, mm: float) -> None:
         self.last_rail_mm = mm
-        self.position_var.set(f"当前位置 {format_number(mm)} mm")
+        self.rail_homed = True
+        self.position_var.set(f"当前位置: {mm:.1f} mm")
+
+    def apply_homed(self, event: dict) -> None:
+        if event.get("ok"):
+            self.rail_homed = True
+            self.last_rail_mm = 0
+            self.position_var.set("当前位置: 0.0 mm")
+            self.status.set("左限位回零完成，当前位置已清零。")
+            return
+        self.rail_homed = False
+        self.position_var.set("当前位置: 未归零")
+        self.status.set(str(event.get("msg") or "回零失败，位置未清零"))
+
+    def apply_rail_move(self, event: dict) -> None:
+        if not event.get("ok"):
+            self.status.set(str(event.get("msg") or "没有移动"))
+            return
+        per_mm, _pulses, _error = rail_counts_for(self.cal)
+        target = event.get("target_counts")
+        if per_mm and isinstance(target, (int, float)) and not isinstance(target, bool):
+            self.note_rail_position(float(target) / per_mm)
+        direction = {"away": "离开零点", "toward": "回到零点", "stay": "已在目标"}.get(
+            str(event.get("direction") or ""), str(event.get("direction") or "")
+        )
+        self.status.set(f"距零点运动：{direction}。")
 
     def move_to_position(self) -> None:
         per_mm, pulses, ratio_error = rail_counts_for(self.cal)
@@ -439,15 +448,10 @@ class GimbalCard(ttk.Labelframe):
             acc = float(self.acc_var.get())
         except ValueError:
             acc = None
-        try:
-            direction = int(self.dir_var.get().split()[0])
-        except (ValueError, IndexError):
-            direction = -1
         planned, reason = plan_rail_move(
             self.target_mm_var.get(),
             self.mm_s_var.get(),
             acc=acc,
-            direction=direction,
             counts_per_mm_value=per_mm,
             pulses_per_rev=pulses,
             homed=self.rail_homed,
@@ -457,6 +461,7 @@ class GimbalCard(ttk.Labelframe):
         if reason or planned is None:
             self.status.set(reason or "不能运动到指定位置")
             return
+        self.status.set("正在读取当前位置，并自动选择离开或回到零点的方向。")
         self.app.send_gimbal_config(self.index)
         if self.app.link is not None and self.app.armed.get():
             self.app.record_mm(self.index, planned["mm"])
@@ -465,16 +470,10 @@ class GimbalCard(ttk.Labelframe):
                 "cmd": "stepper",
                 "gimbal": self.index + 1,
                 "op": "abs_mm",
-                "dir": planned["direction"],
                 "acc": planned["acc"],
                 "speed_rpm": planned["speed_rpm"],
                 "mm": planned["mm"],
             }
-        )
-        self.note_rail_position(planned["mm"])
-        self.status.set(
-            f"运动到距零点 {format_number(planned['mm'])} mm，{format_number(planned['counts'])} 计数。"
-            f"转速 {planned['speed_rpm']} RPM。绝对位置寄存器 0xF2。急停仍可用。"
         )
 
     def send_stop(self) -> None:
@@ -485,19 +484,14 @@ class GimbalCard(ttk.Labelframe):
     def read_arrived(self) -> None:
         self.app.send({"cmd": "stepper", "gimbal": self.index + 1, "op": "read_arrived"})
 
-    def enable_limits(self) -> None:
-        self.app.send({"cmd": "stepper", "gimbal": self.index + 1, "op": "limits", "enabled": 1})
-
     def home_limit(self, kind: int) -> None:
         try:
             direction = int(self.dir_var.get().split()[0])
             speed = int(float(self.speed_var.get()))
         except ValueError:
-            self.status.set("有限位回零需要方向和速度。速度没有默认值。")
+            self.status.set("有限位回零需要左归零方向和速度。速度没有默认值。")
             return
         if kind == 2 and self.app.link is not None and self.app.armed.get():
-            self.rail_homed = True
-            self.note_rail_position(0)
             self.app.record_home(self.index)
         elif kind != 2 and self.app.recorder.recording:
             self.app.script_status.set("右限位回零不写入脚本。HOME 只对应左有限位。")
@@ -511,6 +505,8 @@ class GimbalCard(ttk.Labelframe):
                 "speed_rpm": speed,
             }
         )
+        if kind == 2:
+            self.status.set("正在左限位回零：先打开两端限位，到位后把当前位置清零。")
 
     def open_calibration(self) -> None:
         CalibrationDialog(self.app, self)
@@ -532,7 +528,6 @@ class GimbalCard(ttk.Labelframe):
             self.status.set("回零速度须为 1–6000 RPM。")
             return
         self.app.send_gimbal_config(self.index)
-        self.rail_homed = True
         if self.app.recorder.recording:
             self.app.script_status.set("校准不会写入脚本。")
         self.status.set(f"{NAMES[self.index]} 正在校准。只动这一台的步进和舵机。")
@@ -894,7 +889,7 @@ class CalibrationDialog(ttk.Toplevel):
 class GimbalApp(ttk.Window):
     def __init__(self) -> None:
         super().__init__(title="四台双轴云台", themename="bootstrap-dark")
-        self.geometry("1680x1580")
+        self.geometry("1680x1760")
         self.minsize(1280, 1100)
         self.font = _font(self)
         self.option_add("*Font", self.font)
@@ -1331,8 +1326,6 @@ class GimbalApp(ttk.Window):
         gimbal = payload.get("gimbal")
         if isinstance(gimbal, int) and payload.get("op") in {"abs_mm", "angle", "home_limit"}:
             self.send_gimbal_config(gimbal - 1)
-            if payload.get("op") == "home_limit" and payload.get("kind") == 2:
-                self.cards[gimbal - 1].rail_homed = True
         self.send(payload)
 
     def _script_tick(self) -> None:
@@ -1380,6 +1373,7 @@ class GimbalApp(ttk.Window):
         widget.see(END)
         self._observe_devices(text)
         self._observe_reg_read(text)
+        self._observe_motion(text)
         self._feed_player(text)
         if "请先设置零位" in text or "只校准这一台" in text:
             for index, name in enumerate(NAMES):
@@ -1409,6 +1403,25 @@ class GimbalApp(ttk.Window):
             self._write_log(text)
         else:
             self.after(0, lambda value=text: self._write_log(value))
+
+    def _observe_motion(self, text: str) -> None:
+        raw = text.strip()
+        if raw.startswith(">> ") or not raw.startswith("{"):
+            return
+        try:
+            event = json.loads(raw)
+        except json.JSONDecodeError:
+            return
+        if not isinstance(event, dict):
+            return
+        gimbal = event.get("gimbal")
+        if not isinstance(gimbal, int) or not 1 <= gimbal <= 4:
+            return
+        card = self.cards[gimbal - 1]
+        if event.get("evt") == "homed":
+            card.apply_homed(event)
+        elif event.get("evt") == "rail_move":
+            card.apply_rail_move(event)
 
     def _observe_reg_read(self, text: str) -> None:
         raw = text.strip()

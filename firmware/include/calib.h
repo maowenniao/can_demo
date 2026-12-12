@@ -24,6 +24,10 @@ struct Output {
   std::vector<uint8_t> frame;
   bool finished = false;
   std::string message;
+  bool mark_homed = false;
+  uint8_t home_dir = 0;
+  int homed_gimbal = 0;
+  uint8_t homed_station = 0;
 };
 
 class Machine {

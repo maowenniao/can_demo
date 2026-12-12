@@ -105,12 +105,12 @@ def plan_rail_move(
     mm_per_s_text: str,
     *,
     acc: float | None,
-    direction: int,
     counts_per_mm_value: float | None,
     pulses_per_rev: float | None,
     homed: bool,
     armed: bool,
     platform_state: str,
+    direction: int | None = None,
 ) -> tuple[dict | None, str | None]:
     """把「运动到距零点多少毫米」收成现有的 abs_mm。减速比用已确认的 2.5，不另编寄存器。
 
@@ -154,14 +154,11 @@ def plan_rail_move(
         return None, f"由 mm/s 换算的转速 {speed} 超出 0–6000 RPM"
     if acc is None or not 1 <= acc <= 200:
         return None, "正常运行加减速度须为 1–200。0 是直接启动，不下发。"
-    if direction not in (0, 1):
-        return None, "方向只能是 0 正转或 1 反转"
     return (
         {
             "mm": mm,
             "speed_rpm": speed,
             "acc": int(acc),
-            "direction": direction,
             "counts": mm * counts_per_mm_value,
         },
         None,

@@ -73,6 +73,14 @@ def test_cards_separate_motors_and_keep_status_visible():
             text = "\n".join(_texts(card))
             assert "直线导轨 / 步进" in text
             assert "摇臂 / 舵机" in text
+            assert "运动到距零点 mm" in text
+            assert "左有限位回零" in text
+            assert "左归零方向" in text
+            assert "当前位置: 未归零" in text
+            assert "下发距离模式" in text
+            assert "回零位" in text
+            assert "开启两端限位" not in text
+            assert "绝对位置" not in text
             assert "本台组合" in text
             assert "校准" in text
             assert "1–200" in text
@@ -203,15 +211,19 @@ def test_sim_move_to_specified_position():
         app.connect_sim()
         app.arm()
         card = app.cards[0]
-        card.rail_homed = True
+        card.speed_var.set("100")
+        card.home_limit(2)
+        assert card.position_var.get() == "当前位置: 0.0 mm"
+        assert card.rail_homed
         card.acc_var.set("20")
         card.target_mm_var.set("30")
         card.mm_s_var.set("10")
         card.move_to_position()
         log = app.log.text.get("1.0", "end")
         assert '"op": "abs_mm"' in log or '"op":"abs_mm"' in log
-        assert card.position_var.get() == "当前位置 30 mm"
-        assert "0xF2" in card.status.get()
+        assert '"direction": "away"' in log or '"direction":"away"' in log
+        assert card.position_var.get() == "当前位置: 30.0 mm"
+        assert "离开零点" in card.status.get()
         assert "请先解锁" not in card.status.get()
         card.rail_homed = False
         card.target_mm_var.set("40")

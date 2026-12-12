@@ -221,6 +221,9 @@ class SimLink:
         self.calibration: list[dict] = [{} for _ in range(4)]
         self.servo_station = (11, 12, 13, 14)
         self.zero_set = [False, False, False, False]
+        self.rail_homed = [False, False, False, False]
+        self.home_dir = [0, 0, 0, 0]
+        self.raw_pos = [0, 0, 0, 0]
         self.servo_counts = [None, None, None, None]
         self.online_gimbals = {1, 2, 3, 4}
         self.scanned = False
@@ -290,6 +293,10 @@ class SimLink:
             if not self.armed:
                 self._emit({"evt": "err", "code": "not_armed", "sim": True, "gimbal": gimbal, "msg": "请先解锁"})
                 return
+            direction = int(payload.get("dir") or 0)
+            self.rail_homed[gimbal - 1] = True
+            self.home_dir[gimbal - 1] = direction
+            self.raw_pos[gimbal - 1] = 0
             servo_note = "请先设置零位" if not self.zero_set[gimbal - 1] else "同台舵机回零"
             self._emit(
                 {
@@ -304,12 +311,45 @@ class SimLink:
                     "msg": f"只校准这一台。{servo_note}",
                 }
             )
+            self._emit(
+                {
+                    "evt": "homed",
+                    "ok": True,
+                    "sim": True,
+                    "gimbal": gimbal,
+                    "station": gimbal,
+                    "home_dir": direction,
+                    "away_dir": direction ^ 1,
+                    "pos_counts": 0,
+                }
+            )
             return
         if op in {"abs", "rel", "abs_mm", "abs_rev"} and payload.get("acc") == 0:
             self._emit({"evt": "err", "code": "bad_motion", "sim": True, "msg": "正常运行禁止加减速度 0"})
             return
         if op == "home_limit" and payload.get("kind") not in (2, 3):
             self._emit({"evt": "err", "code": "unlimited_home", "sim": True, "msg": "只用有限位回零"})
+            return
+        if op == "home_limit" and payload.get("kind") == 2:
+            if not self.armed:
+                self._emit({"evt": "err", "code": "not_armed", "sim": True, "gimbal": gimbal, "msg": "请先解锁"})
+                return
+            direction = int(payload.get("dir") or 0) & 1
+            self.rail_homed[gimbal - 1] = True
+            self.home_dir[gimbal - 1] = direction
+            self.raw_pos[gimbal - 1] = 0
+            self._emit(
+                {
+                    "evt": "homed",
+                    "ok": True,
+                    "sim": True,
+                    "gimbal": gimbal,
+                    "station": gimbal,
+                    "home_dir": direction,
+                    "away_dir": direction ^ 1,
+                    "pos_counts": 0,
+                }
+            )
             return
         if op == "abs_mm":
             cal = self.calibration[gimbal - 1] if 1 <= gimbal <= 4 else {}
@@ -319,6 +359,17 @@ class SimLink:
                 return
             if not self.armed:
                 self._emit({"evt": "err", "code": "not_armed", "sim": True, "gimbal": gimbal, "msg": "请先解锁"})
+                return
+            if not self.rail_homed[gimbal - 1]:
+                self._emit(
+                    {
+                        "evt": "err",
+                        "code": "not_homed",
+                        "sim": True,
+                        "gimbal": gimbal,
+                        "msg": "请先做左有限位回零，当前位置还没有清零",
+                    }
+                )
                 return
             mm = payload.get("mm")
             if not isinstance(mm, (int, float)) or isinstance(mm, bool) or mm < 0 or mm > 2000:
@@ -332,14 +383,30 @@ class SimLink:
                     }
                 )
                 return
+            home_dir = self.home_dir[gimbal - 1] & 1
+            away_dir = home_dir ^ 1
+            raw = self.raw_pos[gimbal - 1]
+            current = raw if away_dir == 0 else -raw
+            target = int(round(float(mm) * float(per_mm)))
+            delta = target - current
+            if delta == 0:
+                direction_name = "stay"
+            elif delta > 0:
+                direction_name = "away"
+            else:
+                direction_name = "toward"
+            self.raw_pos[gimbal - 1] = target if away_dir == 0 else -target
             self._emit(
                 {
-                    "evt": "ack",
-                    "cmd": "stepper",
-                    "op": "abs_mm",
+                    "evt": "rail_move",
                     "ok": True,
                     "sim": True,
                     "gimbal": gimbal,
+                    "station": gimbal,
+                    "current_counts": current,
+                    "target_counts": target,
+                    "delta_counts": delta,
+                    "direction": direction_name,
                     "mm": mm,
                     "speed_rpm": payload.get("speed_rpm"),
                 }

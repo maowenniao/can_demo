@@ -56,7 +56,7 @@ python -m gimbal_hmi
 
 摇臂卡片上的「回零位」只动这一台舵机，把它送到项目零位 θ = 0°。目标计数是这一台标定的 θ0（`zero_counts`），不写死 2048。下发的是已有的 `angle`，`theta_deg` 为 0，仍写目标位置寄存器。帧里没有转向。工作角度在顺时针 0–90° 内时，回到 0° 的最短路径是逆时针；舵机收到绝对位置后走哪条路，现有文档没有记载，所以不能另外保证方向。未连接、未解锁、平台未接入或异常、目标寄存器 / θ0 / 每圈计数未填、还没点过「设置零位」，或者换算超出 0–65535，都不会下发。急停仍可用。「设置零位」仍然只是把当前位置写成中位，不是这次运动。
 
-直线导轨卡片上可以填「距零点 mm」（例如 30 表示走到距左限位零点 30 mm）和「速度 mm/s」，再点「运动」。0–2000 mm 以外会拒绝。导程仍是丝杆 75 mm/圈。同步带减速比 2.5：电机 2.5 圈，丝杆 1 圈，电机每圈导轨走 30 mm。counts/mm = 51200 / 30 = 5120/3，不收成 1707 或 1706。30 mm 对应 51200 计数。速度 RPM = mm/s × 2，所以 10 mm/s 是 20 RPM。下发的仍是绝对位置命令 `abs_mm`，寄存器 `0xF2`。未解锁、还没做左限位回零，或该平台未接入/异常时不下发。运动过程中原来的急停仍然可用。已经写进 `hmi.json` 的旧 counts/mm 不会再继续生效。打开时按该台保存的导程、减速比和每圈脉冲重算；文件里没有减速比就按 2.5。标定窗口里直接改这三项，counts/mm 马上跟着变，不必再点重算。减速比、导程或每圈脉冲空着、不是数字或不大于 0 时，不算 counts/mm，也不下发。
+直线导轨卡片上可以填「距零点 mm」（例如 30 表示走到距左限位零点 30 mm）和「速度 mm/s」，再点「运动到距零点 mm」。0–2000 mm 以外会拒绝。方向不用手选：先做「左有限位回零」，固件打开两端限位，回到左限位后把当前位置清成 0。「左归零方向」只用于这一次回零。之后走到指定毫米时，固件读当前位置并自动选择离开零点或回到零点。导程仍是丝杆 75 mm/圈。同步带减速比 2.5：电机 2.5 圈，丝杆 1 圈，电机每圈导轨走 30 mm。counts/mm = 51200 / 30 = 5120/3，不收成 1707 或 1706。30 mm 对应 51200 计数。速度 RPM = mm/s × 2，所以 10 mm/s 是 20 RPM。下发的是 `abs_mm`，固件用相对运动寄存器 `0xF3`。未解锁、还没做左限位回零，或该平台未接入/异常时不下发。运动过程中原来的急停仍然可用。已经写进 `hmi.json` 的旧 counts/mm 不会再继续生效。打开时按该台保存的导程、减速比和每圈脉冲重算；文件里没有减速比就按 2.5。标定窗口里直接改这三项，counts/mm 马上跟着变，不必再点重算。减速比、导程或每圈脉冲空着、不是数字或不大于 0 时，不算 counts/mm，也不下发。
 
 ```bash
 cd desktop
@@ -70,7 +70,7 @@ g++ -std=c++17 -Wall -Wextra -I firmware/include \
   firmware/test/test_core.cpp \
   firmware/src/geometry.cpp \
   firmware/src/modbus_rtu.cpp firmware/src/json_mini.cpp \
-  firmware/src/host_cmd.cpp firmware/src/calib.cpp firmware/src/bus_scan.cpp -lm -o /tmp/gimbal_core_test
+  firmware/src/host_cmd.cpp firmware/src/calib.cpp firmware/src/bus_scan.cpp firmware/src/rail_job.cpp -lm -o /tmp/gimbal_core_test
 /tmp/gimbal_core_test
 ```
 

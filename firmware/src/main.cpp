@@ -10,6 +10,7 @@
 #include "host_cmd.h"
 #include "json_mini.h"
 #include "modbus_rtu.h"
+#include "rail_job.h"
 
 static hostcmd::Runtime g_runtime;
 static busscan::Scanner g_scan;
@@ -138,6 +139,33 @@ static void begin_request(const std::vector<uint8_t>& request, bool from_scan) {
   g_rx.clear();
 }
 
+static void apply_job_step(const std::string& message, bool send, const std::vector<uint8_t>& frame) {
+  if (!message.empty()) {
+    Serial.println(message.c_str());
+  }
+  if (send && !frame.empty()) {
+    g_queue.push_back(frame);
+  }
+}
+
+static void note_calib_home(const calib::Output& step) {
+  if (!step.mark_homed || step.homed_gimbal < 1 || step.homed_gimbal > 4) {
+    return;
+  }
+  const int index = step.homed_gimbal - 1;
+  g_runtime.homed[index] = true;
+  g_runtime.home_dir[index] = step.home_dir & 1;
+  Serial.print("{\"evt\":\"homed\",\"gimbal\":");
+  Serial.print(step.homed_gimbal);
+  Serial.print(",\"station\":");
+  Serial.print(step.homed_station);
+  Serial.print(",\"ok\":true,\"home_dir\":");
+  Serial.print(g_runtime.home_dir[index]);
+  Serial.print(",\"away_dir\":");
+  Serial.print(g_runtime.home_dir[index] ^ 1);
+  Serial.println(",\"pos_counts\":0}");
+}
+
 static void note_runtime_link(bool up) {
   if (g_inflight_station == 0) {
     return;
@@ -190,9 +218,15 @@ static void poll_master() {
       if (!step.message.empty()) {
         Serial.println(step.message.c_str());
       }
+      note_calib_home(step);
       if (step.send) {
         g_queue.push_back(step.frame);
       }
+      note_runtime_link(true);
+      emit_reg_read(true);
+    } else if (railjob::shared_machine().active()) {
+      const railjob::Output step = railjob::shared_machine().on_reply(g_runtime, g_rx);
+      apply_job_step(step.message, step.send, step.frame);
       note_runtime_link(true);
       emit_reg_read(true);
     } else {
@@ -213,6 +247,11 @@ static void poll_master() {
       if (!step.message.empty()) {
         Serial.println(step.message.c_str());
       }
+      note_runtime_link(false);
+      emit_reg_read(false);
+    } else if (railjob::shared_machine().active()) {
+      const railjob::Output step = railjob::shared_machine().on_timeout();
+      apply_job_step(step.message, step.send, step.frame);
       note_runtime_link(false);
       emit_reg_read(false);
     } else {

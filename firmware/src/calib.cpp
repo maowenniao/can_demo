@@ -13,6 +13,7 @@ constexpr int kReadHome = 4;
 constexpr int kReadStall = 5;
 constexpr int kReadRun = 6;
 constexpr int kBackoff = 7;
+constexpr int kZero = 8;
 
 // 每次退让 1 个计数，不是毫米。200 次是主站放弃上限，不是手册行程。
 constexpr int kBackoffGiveUp = 200;
@@ -164,13 +165,28 @@ Output Machine::on_reply(const std::vector<uint8_t>& frame) {
       return send_frame(stepper, backoff(stepper, static_cast<uint8_t>(input_.dir ^ 1), input_.speed_rpm),
                         kBackoff);
     }
+    return send_frame(stepper, modbus::write_single(stepper, 0x00F8, 0x0001, kCrc), kZero);
+  }
+  if (phase_ == kZero) {
+    Output out;
+    out.mark_homed = true;
+    out.home_dir = input_.dir;
+    out.homed_gimbal = input_.gimbal;
+    out.homed_station = stepper;
     if (!input_.servo_zero_set || !input_.target_reg_set || input_.servo < 1) {
-      return finish(std::string("{\"evt\":\"calib\",\"gimbal\":") + std::to_string(input_.gimbal) +
-                    ",\"ok\":true,\"servo_moved\":false,\"msg\":\"步进校准结束。请先设置零位，舵机未回零\"}");
+      out.finished = true;
+      out.message = std::string("{\"evt\":\"calib\",\"gimbal\":") + std::to_string(input_.gimbal) +
+                    ",\"ok\":true,\"servo_moved\":false,\"msg\":\"步进校准结束。请先设置零位，舵机未回零\"}";
+      abort();
+      return out;
     }
     auto center = modbus::write_single(input_.servo, input_.target_reg, 2048, kCrc);
-    Output out = send_frame(input_.servo, center, 0);
+    out = send_frame(input_.servo, center, 0);
     out.finished = true;
+    out.mark_homed = true;
+    out.home_dir = input_.dir;
+    out.homed_gimbal = input_.gimbal;
+    out.homed_station = stepper;
     out.message = std::string("{\"evt\":\"calib\",\"gimbal\":") + std::to_string(input_.gimbal) +
                   ",\"ok\":true,\"servo_moved\":true,\"station\":" + std::to_string(input_.servo) +
                   ",\"msg\":\"同台舵机回到工作参考表所述中位 2048。尚未在 C002 核实\"}";
