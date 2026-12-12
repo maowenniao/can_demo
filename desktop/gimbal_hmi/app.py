@@ -935,6 +935,10 @@ class GimbalApp(ttk.Window):
         self._scan_after_id: str | None = None
         self._connect_token = 0
         self._flashing = False
+        self._fw_seen = False
+        self._fw_reported = False
+        self.device_fw_version = ""
+        self.device_fw_commit = ""
         self._build()
         self.after(80, self._script_tick)
 
@@ -1398,6 +1402,7 @@ class GimbalApp(ttk.Window):
         self._observe_devices(text)
         self._observe_reg_read(text)
         self._observe_motion(text)
+        self._observe_firmware(text)
         self._feed_player(text)
         if "请先设置零位" in text or "只校准这一台" in text:
             for index, name in enumerate(NAMES):
@@ -1446,6 +1451,47 @@ class GimbalApp(ttk.Window):
             card.apply_homed(event)
         elif event.get("evt") == "rail_move":
             card.apply_rail_move(event)
+
+    def _observe_firmware(self, text: str) -> None:
+        raw = text.strip()
+        if raw.startswith(">> ") or not raw.startswith("{"):
+            return
+        try:
+            event = json.loads(raw)
+        except json.JSONDecodeError:
+            return
+        if not isinstance(event, dict):
+            return
+        hello = event.get("evt") == "hello"
+        ping = event.get("evt") == "ack" and event.get("cmd") == "ping" and event.get("ok") is True
+        if not hello and not ping:
+            return
+        self._fw_seen = True
+        version = event.get("fw_version")
+        commit = event.get("fw_commit")
+        has_version = isinstance(version, str) and version.strip()
+        has_commit = isinstance(commit, str) and commit.strip()
+        if has_version or has_commit:
+            self._fw_reported = True
+            self.device_fw_version = version.strip() if has_version else ""
+            self.device_fw_commit = commit.strip() if has_commit else ""
+        else:
+            self._fw_reported = False
+            self.device_fw_version = ""
+            self.device_fw_commit = ""
+
+    def firmware_link_state(self) -> dict:
+        if self.link is None:
+            return {"connected": False, "reported": False, "pending": False, "version": "", "commit": ""}
+        if not self._fw_seen:
+            return {"connected": True, "reported": False, "pending": True, "version": "", "commit": ""}
+        return {
+            "connected": True,
+            "reported": bool(self._fw_reported),
+            "pending": False,
+            "version": self.device_fw_version,
+            "commit": self.device_fw_commit,
+        }
 
     def _observe_reg_read(self, text: str) -> None:
         raw = text.strip()
@@ -1653,6 +1699,10 @@ class GimbalApp(ttk.Window):
             self.link.close()
         self.link = None
         self.sim = False
+        self._fw_seen = False
+        self._fw_reported = False
+        self.device_fw_version = ""
+        self.device_fw_commit = ""
         self.armed.set(False)
         if hasattr(self, "sim_row"):
             self.sim_row.pack_forget()

@@ -243,7 +243,18 @@ class SimLink:
         self._on_line(">> " + text)
         cmd = payload.get("cmd")
         if cmd == "ping":
-            self._emit({"evt": "ack", "cmd": "ping", "ok": True, "sim": True, "armed": self.armed})
+            self._emit(
+                {
+                    "evt": "ack",
+                    "cmd": "ping",
+                    "ok": True,
+                    "sim": True,
+                    "armed": self.armed,
+                    "bus": "rs485",
+                    "fw_version": "2026.12.12",
+                    "fw_commit": "sim",
+                }
+            )
         elif cmd == "arm":
             self.armed = True
             self._emit({"evt": "ack", "cmd": "arm", "ok": True, "armed": True, "sim": True})

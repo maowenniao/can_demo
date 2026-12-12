@@ -62,6 +62,8 @@ class ReleaseManifest:
     flash_freq: str
     flash_size: str
     files: tuple[ReleaseFile, ...]
+    version: str = ""
+    notes: str = ""
 
     def file(self, name: str) -> ReleaseFile:
         for item in self.files:
@@ -133,7 +135,25 @@ def parse_manifest(raw: object) -> ReleaseManifest:
         if item is None or item.offset != offset:
             raise FirmwareUpdateError(f"固件清单里的 {name} 地址不是 {text}。")
         files.append(ReleaseFile(name, offset, text, item.size, item.sha256))
-    return ReleaseManifest(commit, chip, baud, flash_mode, flash_freq, flash_size, tuple(files))
+    version = raw.get("version", "")
+    notes = raw.get("notes", "")
+    if version is None:
+        version = ""
+    if notes is None:
+        notes = ""
+    if not isinstance(version, str) or not isinstance(notes, str):
+        raise FirmwareUpdateError("固件清单里的 version 或 notes 必须是字符串。")
+    return ReleaseManifest(
+        commit,
+        chip,
+        baud,
+        flash_mode,
+        flash_freq,
+        flash_size,
+        tuple(files),
+        version.strip(),
+        notes.strip(),
+    )
 
 
 def _is_cert_verify_error(exc: BaseException) -> bool:
@@ -311,6 +331,80 @@ def build_esptool_argv(port: str, manifest: ReleaseManifest, paths: dict[str, Pa
     return argv
 
 
+def commits_match(current: str, remote: str) -> bool:
+    left = (current or "").strip().lower()
+    right = (remote or "").strip().lower()
+    if not left or not right:
+        return False
+    return left == right or left.startswith(right) or right.startswith(left)
+
+
+def compare_firmware(
+    *,
+    connected: bool,
+    reported: bool,
+    current_version: str = "",
+    current_commit: str = "",
+    remote_version: str = "",
+    remote_commit: str = "",
+    remote_notes: str = "",
+    pending: bool = False,
+) -> dict:
+    """升级页上的当前版本、GitHub 版本和对比结论。"""
+    short = (remote_commit or "").strip()
+    if len(short) > 7:
+        short = short[:7]
+    remote_parts = []
+    if (remote_version or "").strip():
+        remote_parts.append(remote_version.strip())
+    if short:
+        remote_parts.append(f"({short})")
+    remote_text = " ".join(remote_parts) if remote_parts else "未知"
+    if (remote_notes or "").strip():
+        remote_text = remote_text + "\n" + remote_notes.strip()
+    if not connected:
+        return {
+            "current": "未连接（无法读取当前版本）",
+            "remote": remote_text,
+            "conclusion": "未连接设备，无法对比当前版本（可直接刷写）",
+            "up_to_date": False,
+        }
+    if pending and not reported:
+        return {
+            "current": "已连接，尚未收到版本应答",
+            "remote": remote_text,
+            "conclusion": "已连接，还没有收到版本（可直接刷写）",
+            "up_to_date": False,
+        }
+    if not reported:
+        current = "旧版固件（未上报版本）"
+        newest = (remote_version or "").strip() or short or "最新"
+        return {
+            "current": current,
+            "remote": remote_text,
+            "conclusion": f"发现新版本，建议升级（{current} → {newest}）",
+            "up_to_date": False,
+        }
+    version = (current_version or "").strip()
+    commit = (current_commit or "").strip()
+    current_text = f"{version} ({commit})" if version and commit else (version or (f"({commit})" if commit else ""))
+    if commits_match(commit, remote_commit):
+        return {
+            "current": current_text,
+            "remote": remote_text,
+            "conclusion": "当前已是最新版本（如需重刷仍可点确定）",
+            "up_to_date": True,
+        }
+    newest = short or (remote_version or "").strip() or "最新"
+    shown = commit[:7] if commit else (version or "当前")
+    return {
+        "current": current_text or "旧版固件（未上报版本）",
+        "remote": remote_text,
+        "conclusion": f"发现新版本，建议升级（{shown} → {newest}）",
+        "up_to_date": False,
+    }
+
+
 def run_esptool(argv: list[str], on_line: Callable[[str], None], popen=subprocess.Popen) -> int:
     try:
         process = popen(argv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
@@ -370,8 +464,39 @@ class FirmwareUpdateDialog(ttk.Toplevel):
         self._manifest: ReleaseManifest | None = None
         self._busy = False
         self.summary = tk.StringVar(value="正在从 GitHub 读取固件清单…")
+        self.version_detail = tk.StringVar(value="")
+        self.version_badge = tk.StringVar(value="")
         frame = ttk.Frame(self, padding=16)
         frame.pack(fill=BOTH, expand=True)
+        panel = tk.Frame(frame, bg="#1b2430", padx=10, pady=8)
+        panel.pack(fill=X, pady=(0, 8))
+        tk.Label(
+            panel,
+            text="版本对比",
+            bg="#1b2430",
+            fg="#f4f8ff",
+            font=(self.app.font[0], 12, "bold"),
+            anchor="w",
+        ).pack(fill=X)
+        tk.Label(
+            panel,
+            textvariable=self.version_detail,
+            bg="#1b2430",
+            fg="#d5e4f7",
+            justify="left",
+            anchor="w",
+            wraplength=520,
+        ).pack(fill=X, pady=(4, 2))
+        tk.Label(
+            panel,
+            textvariable=self.version_badge,
+            bg="#1b2430",
+            fg="#ffe08a",
+            justify="left",
+            anchor="w",
+            wraplength=520,
+            font=(self.app.font[0], 11, "bold"),
+        ).pack(fill=X)
         ttk.Label(frame, textvariable=self.summary, wraplength=520, justify="left").pack(anchor="w")
         self.log = ScrolledText(frame, height=12, width=72, auto_hide=True)
         self.log.pack(fill=BOTH, expand=True, pady=(10, 0))
@@ -385,6 +510,7 @@ class FirmwareUpdateDialog(ttk.Toplevel):
         self.bind("<Escape>", lambda _event: self.close())
         self.update_idletasks()
         self.geometry(f"+{app.winfo_rootx() + 70}+{app.winfo_rooty() + 80}")
+        self.refresh_version()
         if autoload:
             threading.Thread(target=self._load_remote, name="gimbal-fw-manifest", daemon=True).start()
 
@@ -398,8 +524,36 @@ class FirmwareUpdateDialog(ttk.Toplevel):
             lines.append(f"{item.name}  {item.offset_text}  {item.size} 字节")
         lines.append(f"将烧录到 {self.port}。点「确定」后会停止脚本、断开串口，再下载、校验并烧录。")
         self.summary.set("\n".join(lines))
+        self.refresh_version()
         if not self._busy:
             self.ok_button.configure(state="normal")
+
+    def refresh_version(self) -> None:
+        state = {}
+        getter = getattr(self.app, "firmware_link_state", None)
+        if callable(getter):
+            state = getter()
+        remote_version = ""
+        remote_commit = ""
+        remote_notes = ""
+        if self._manifest is not None:
+            remote_version = self._manifest.version
+            remote_commit = self._manifest.firmware_commit
+            remote_notes = self._manifest.notes
+        compared = compare_firmware(
+            connected=bool(state.get("connected")),
+            reported=bool(state.get("reported")),
+            current_version=str(state.get("version") or ""),
+            current_commit=str(state.get("commit") or ""),
+            remote_version=remote_version,
+            remote_commit=remote_commit,
+            remote_notes=remote_notes,
+            pending=bool(state.get("pending")),
+        )
+        remote = compared["remote"] if self._manifest is not None else "正在读取"
+        conclusion = compared["conclusion"] if self._manifest is not None else "正在读取 GitHub 清单"
+        self.version_detail.set(f"当前设备版本：{compared['current']}\nGitHub 最新版本：{remote}")
+        self.version_badge.set(f"版本对比结论：{conclusion}")
 
     def append(self, text: str) -> None:
         self.log.insert(END, text + "\n")

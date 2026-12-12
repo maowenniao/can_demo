@@ -350,3 +350,96 @@ def test_dialog_stops_script_disconnects_and_reports_success(monkeypatch):
         dialog.close()
     finally:
         app.destroy()
+
+
+def test_version_comparison_and_optional_manifest_fields():
+    from gimbal_hmi.firmware_update import compare_firmware
+
+    same = compare_firmware(
+        connected=True,
+        reported=True,
+        current_version="2026.12.12",
+        current_commit="FE507E4",
+        remote_version="2026.12.12",
+        remote_commit="fe507e4d85e7f0064ffe8fe523f0bede02caa96a",
+        remote_notes="左限位回零后清零",
+    )
+    assert same["up_to_date"] is True
+    assert same["conclusion"] == "当前已是最新版本（如需重刷仍可点确定）"
+    assert "2026.12.12 (FE507E4)" in same["current"]
+    assert "2026.12.12 (fe507e4)" in same["remote"]
+    assert "左限位回零后清零" in same["remote"]
+
+    newer = compare_firmware(
+        connected=True,
+        reported=True,
+        current_version="2026.12.12",
+        current_commit="aaaaaaa",
+        remote_version="2026.12.12",
+        remote_commit="fe507e4",
+    )
+    assert newer["up_to_date"] is False
+    assert newer["conclusion"].startswith("发现新版本，建议升级")
+    assert "aaaaaaa → fe507e4" in newer["conclusion"]
+
+    old = compare_firmware(
+        connected=True,
+        reported=False,
+        remote_version="2026.12.12",
+        remote_commit="fe507e4",
+    )
+    assert old["current"] == "旧版固件（未上报版本）"
+    assert "发现新版本，建议升级" in old["conclusion"]
+
+    offline = compare_firmware(connected=False, reported=False, remote_commit="fe507e4", remote_version="2026.12.12")
+    assert offline["current"] == "未连接（无法读取当前版本）"
+    assert offline["conclusion"] == "未连接设备，无法对比当前版本（可直接刷写）"
+
+    bare = parse_manifest(_manifest_payload({"bootloader.bin": b"boot", "partitions.bin": b"part", "firmware.bin": b"firm"}))
+    assert bare.version == ""
+    assert bare.notes == ""
+    payload = _manifest_payload({"bootloader.bin": b"boot", "partitions.bin": b"part", "firmware.bin": b"firm"})
+    payload["version"] = "2026.12.12"
+    payload["notes"] = "上报固件版本"
+    noted = parse_manifest(payload)
+    assert noted.version == "2026.12.12"
+    assert noted.notes == "上报固件版本"
+    assert noted.firmware_commit == "88f408c"
+
+
+def test_sim_ping_records_version_and_dialog_compares(monkeypatch, tmp_path):
+    monkeypatch.setenv("GIMBAL_CONFIG_PATH", str(tmp_path / "hmi.json"))
+    from gimbal_hmi.app import GimbalApp
+    from gimbal_hmi.firmware_update import FirmwareUpdateDialog
+
+    app = GimbalApp()
+    try:
+        assert app.firmware_link_state()["connected"] is False
+        app.connect_sim()
+        state = app.firmware_link_state()
+        assert state["reported"] is True
+        assert state["version"] == "2026.12.12"
+        assert state["commit"] == "sim"
+        app.port_var.set("COM5")
+        dialog = FirmwareUpdateDialog(app, "COM5", autoload=False)
+        payload = _manifest_payload({"bootloader.bin": b"boot", "partitions.bin": b"part", "firmware.bin": b"firm"})
+        payload["version"] = "2026.12.12"
+        payload["notes"] = "上报版本"
+        dialog.show_manifest(parse_manifest(payload))
+        assert "发现新版本，建议升级" in dialog.version_badge.get()
+        assert "2026.12.12 (sim)" in dialog.version_detail.get()
+        assert str(dialog.ok_button.cget("text")) == "确定"
+        assert str(dialog.ok_button.cget("state")) == "normal"
+        app.device_fw_commit = payload["firmware_commit"]
+        app._fw_reported = True
+        dialog.refresh_version()
+        assert "当前已是最新版本" in dialog.version_badge.get()
+        assert str(dialog.ok_button.cget("state")) == "normal"
+        app._write_log('{"evt":"ack","cmd":"ping","ok":true}')
+        dialog.refresh_version()
+        assert "旧版固件（未上报版本）" in dialog.version_detail.get()
+        dialog.close()
+        app.disconnect()
+        assert app.firmware_link_state()["connected"] is False
+    finally:
+        app.destroy()
