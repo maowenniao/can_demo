@@ -4,12 +4,12 @@
 
 | 项 | 值 |
 | --- | --- |
-| 源码 commit | `3e0a26d199feb2c3b7614065134bc23ea43fedc3` |
-| 短 SHA | `3e0a26d` |
+| 源码 commit | `88f408c2e9a59f632898f46195f528f71546751f` |
+| 短 SHA | `88f408c` |
 | 编译命令 | `pio run -e esp32-s3-rs485-can` |
-| 编译日期 | 2026-12-11（firmware.bin 生成于 14:19 UTC） |
+| 编译日期 | 2026-12-12（firmware.bin 生成于 01:08 UTC） |
 
-这次把 USB-CDC 接收缓冲加大到 4096 字节，并在 RS485 发送时继续读主机串口，避免连发配置时把 JSON 挤丢。运动指令没有改。分区表和 bootloader 与 `d9b6b6f` 相同。
+这次把 UART1 设成硬件半双工，RTS 接到 GPIO21。SP3485EN 的 DE 和 /RE 都接这只脚：发送时为高，空闲时为低。分区表和 bootloader 与 `3e0a26d` 相同。
 
 ## 文件
 
@@ -17,8 +17,8 @@
 | --- | ---: | --- |
 | `bootloader.bin` | 20096 | `57be7946f0ada18ae40cb1fa1e6794ac903bd97ccc0de06e0291fd2a93431e84` |
 | `partitions.bin` | 3072 | `1d9cca96de0fe07ad7fc0648b9878ddecd9ce565e38b589ad20fea698ed4c80c` |
-| `firmware.bin` | 590592 | `61ff3ca7b5789a4b76f7c079e11994e9ee428f1d38d991b6306e19fd2574a5c8` |
-| `gimbal-firmware-3e0a26d.zip` | 337489 | `455b4d5ba910874477da7634924af7f901d21df447d224b36d9588d66b44105a` |
+| `firmware.bin` | 591680 | `cfaf9d468be9d098873cc7cd973b77c0a662d59ed5cb368fbffa8b5906c507b0` |
+| `gimbal-firmware-88f408c.zip` | 338201 | `83566f71d01a2c5493931b856acb1c2f3e1e45f486e86175f7af93ff27f65426` |
 
 zip 里只有上面三个 bin，解压后在该目录烧录即可。
 
