@@ -5,7 +5,9 @@ from __future__ import annotations
 import hashlib
 import importlib.util
 import json
+import math
 import shutil
+import ssl
 import subprocess
 import sys
 import tempfile
@@ -134,15 +136,98 @@ def parse_manifest(raw: object) -> ReleaseManifest:
     return ReleaseManifest(commit, chip, baud, flash_mode, flash_freq, flash_size, tuple(files))
 
 
-def _read_url(url: str, timeout: float, opener) -> bytes:
+def _is_cert_verify_error(exc: BaseException) -> bool:
+    if isinstance(exc, ssl.SSLCertVerificationError):
+        return True
+    return isinstance(exc, urllib.error.URLError) and isinstance(exc.reason, ssl.SSLError)
+
+
+def _certificate_help(detail: str) -> str:
+    return (
+        f"无法验证 GitHub 的 HTTPS 证书（{detail}）。"
+        "请运行 pip install certifi 后重试。"
+        "在 macOS 上也可以双击 Python 安装目录里的 Install Certificates.command。"
+    )
+
+
+def _http_error(url: str, exc: urllib.error.HTTPError) -> FirmwareUpdateError:
+    return FirmwareUpdateError(f"GitHub 返回 {exc.code}，没有拿到 {url.rsplit('/', 1)[-1]}。")
+
+
+def _network_error(exc: BaseException) -> FirmwareUpdateError:
+    return FirmwareUpdateError(f"连不上 GitHub（{exc}）。请检查网络后重试。")
+
+
+def _body_from(response) -> bytes:
+    with response as handle:
+        return handle.read()
+
+
+def _certifi_context() -> ssl.SSLContext | None:
+    """python.org 的 macOS 安装常常没有根证书。certifi 提供一套仍会校验的 CA。"""
+    try:
+        import certifi
+    except ImportError:
+        return None
+    try:
+        return ssl.create_default_context(cafile=certifi.where())
+    except (OSError, ssl.SSLError):
+        return None
+
+
+def _curl_argv(url: str, timeout: float) -> list[str] | None:
+    curl = shutil.which("curl")
+    if not curl:
+        return None
+    # 不用 -k。macOS 和 Windows 自带的 curl 走系统证书库，仍然校验服务器证书。
+    seconds = max(1, math.ceil(timeout))
+    return [curl, "-fsSL", "--connect-timeout", "15", "--max-time", str(seconds), url]
+
+
+def _read_with_curl(url: str, timeout: float, cause: BaseException) -> bytes:
+    argv = _curl_argv(url, timeout)
+    if argv is None:
+        raise FirmwareUpdateError(_certificate_help("系统里没有 curl")) from cause
+    try:
+        completed = subprocess.run(
+            argv,
+            capture_output=True,
+            check=False,
+            timeout=max(1, math.ceil(timeout)) + 5,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise _network_error(exc) from exc
+    if completed.returncode != 0:
+        detail = (completed.stderr or b"").decode("utf-8", "replace").strip()
+        raise FirmwareUpdateError(_certificate_help(detail or f"curl 退出码 {completed.returncode}")) from cause
+    return completed.stdout
+
+
+def _read_with_certifi_or_curl(request: urllib.request.Request, url: str, timeout: float, cause: BaseException) -> bytes:
+    context = _certifi_context()
+    if context is not None:
+        try:
+            return _body_from(urllib.request.urlopen(request, timeout=timeout, context=context))
+        except urllib.error.HTTPError as exc:
+            raise _http_error(url, exc) from exc
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            if not _is_cert_verify_error(exc):
+                raise _network_error(exc) from exc
+            cause = exc
+    return _read_with_curl(url, timeout, cause)
+
+
+def _read_url(url: str, timeout: float, opener=urllib.request.urlopen) -> bytes:
     request = urllib.request.Request(url, headers={"User-Agent": "gimbal-hmi"})
     try:
-        with opener(request, timeout=timeout) as response:
-            return response.read()
+        return _body_from(opener(request, timeout=timeout))
     except urllib.error.HTTPError as exc:
-        raise FirmwareUpdateError(f"GitHub 返回 {exc.code}，没有拿到 {url.rsplit('/', 1)[-1]}。") from exc
+        raise _http_error(url, exc) from exc
     except (urllib.error.URLError, TimeoutError, OSError) as exc:
-        raise FirmwareUpdateError(f"连不上 GitHub（{exc}）。请检查网络后重试。") from exc
+        if _is_cert_verify_error(exc):
+            # 清单和 bin 都走这里。调用方在后台线程里下载，界面不会被这次重试堵住。
+            return _read_with_certifi_or_curl(request, url, timeout, exc)
+        raise _network_error(exc) from exc
 
 
 def fetch_manifest(

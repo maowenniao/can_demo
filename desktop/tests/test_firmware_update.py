@@ -1,6 +1,8 @@
 import hashlib
 import io
 import json
+import ssl
+import subprocess
 import urllib.error
 from pathlib import Path
 
@@ -93,6 +95,102 @@ def test_manifest_rejects_bad_layout_and_network():
 
     with pytest.raises(FirmwareUpdateError, match="连不上 GitHub"):
         fetch_manifest(opener=offline)
+
+
+def _ssl_failure(_request, timeout=None):
+    raise urllib.error.URLError(ssl.SSLCertVerificationError(1, "unable to get local issuer certificate"))
+
+
+class _Bytes:
+    def __init__(self, data: bytes) -> None:
+        self._data = data
+
+    def read(self) -> bytes:
+        return self._data
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_args) -> bool:
+        return False
+
+
+def test_ssl_error_falls_back_to_certifi_context(monkeypatch):
+    payload = _manifest_payload({"bootloader.bin": b"boot", "partitions.bin": b"part", "firmware.bin": b"firm"})
+    body = json.dumps(payload).encode()
+    sentinel = object()
+    seen = {}
+
+    def urlopen(request, timeout=None, context=None, data=None):
+        seen["context"] = context
+        seen["url"] = request.full_url
+        return _Bytes(body)
+
+    monkeypatch.setattr("gimbal_hmi.firmware_update._certifi_context", lambda: sentinel)
+    monkeypatch.setattr("gimbal_hmi.firmware_update.urllib.request.urlopen", urlopen)
+    manifest = fetch_manifest(opener=_ssl_failure)
+    assert seen["context"] is sentinel
+    assert seen["url"].endswith("manifest.json")
+    assert manifest.firmware_commit == "88f408c"
+
+
+def test_ssl_error_falls_back_to_curl_without_certifi(monkeypatch, tmp_path):
+    blobs = {"bootloader.bin": b"boot", "partitions.bin": b"part", "firmware.bin": b"firm"}
+    manifest = parse_manifest(_manifest_payload(blobs))
+    monkeypatch.setattr("gimbal_hmi.firmware_update._certifi_context", lambda: None)
+    monkeypatch.setattr("gimbal_hmi.firmware_update.shutil.which", lambda name: "/usr/bin/curl" if name == "curl" else None)
+
+    def run(argv, capture_output=True, check=False, timeout=None):
+        assert argv[0] == "/usr/bin/curl"
+        assert argv[1:4] == ["-fsSL", "--connect-timeout", "15"]
+        assert "--max-time" in argv
+        assert "-k" not in argv
+        name = argv[-1].rsplit("/", 1)[-1]
+        return subprocess.CompletedProcess(argv, 0, stdout=blobs[name], stderr=b"")
+
+    monkeypatch.setattr("gimbal_hmi.firmware_update.subprocess.run", run)
+    paths = download_verified(manifest, tmp_path, opener=_ssl_failure)
+    assert paths["firmware.bin"].read_bytes() == b"firm"
+    assert paths["bootloader.bin"].read_bytes() == b"boot"
+
+
+def test_ssl_error_uses_curl_when_certifi_context_still_fails(monkeypatch):
+    payload = _manifest_payload({"bootloader.bin": b"boot", "partitions.bin": b"part", "firmware.bin": b"firm"})
+    monkeypatch.setattr("gimbal_hmi.firmware_update._certifi_context", lambda: object())
+
+    def urlopen(request, timeout=None, context=None, data=None):
+        assert context is not None
+        raise urllib.error.URLError(ssl.SSLCertVerificationError(1, "unable to get local issuer certificate"))
+
+    monkeypatch.setattr("gimbal_hmi.firmware_update.urllib.request.urlopen", urlopen)
+    monkeypatch.setattr("gimbal_hmi.firmware_update.shutil.which", lambda name: "/usr/bin/curl" if name == "curl" else None)
+
+    def run(argv, capture_output=True, check=False, timeout=None):
+        assert "-k" not in argv
+        return subprocess.CompletedProcess(argv, 0, stdout=json.dumps(payload).encode(), stderr=b"")
+
+    monkeypatch.setattr("gimbal_hmi.firmware_update.subprocess.run", run)
+    manifest = fetch_manifest(opener=_ssl_failure)
+    assert manifest.firmware_commit == "88f408c"
+
+
+def test_ssl_error_explains_when_curl_is_missing_or_fails(monkeypatch):
+    monkeypatch.setattr("gimbal_hmi.firmware_update._certifi_context", lambda: None)
+    monkeypatch.setattr("gimbal_hmi.firmware_update.shutil.which", lambda _name: None)
+    with pytest.raises(FirmwareUpdateError, match="pip install certifi") as missing:
+        fetch_manifest(opener=_ssl_failure)
+    assert "Install Certificates.command" in str(missing.value)
+
+    monkeypatch.setattr("gimbal_hmi.firmware_update.shutil.which", lambda name: "/usr/bin/curl" if name == "curl" else None)
+
+    def run(argv, capture_output=True, check=False, timeout=None):
+        return subprocess.CompletedProcess(argv, 60, stdout=b"", stderr=b"SSL certificate problem")
+
+    monkeypatch.setattr("gimbal_hmi.firmware_update.subprocess.run", run)
+    with pytest.raises(FirmwareUpdateError, match="SSL certificate problem") as failed:
+        fetch_manifest(opener=_ssl_failure)
+    assert "pip install certifi" in str(failed.value)
+    assert "Install Certificates.command" in str(failed.value)
 
 
 def test_sha256_mismatch_rejects_before_any_file_is_kept(tmp_path):
