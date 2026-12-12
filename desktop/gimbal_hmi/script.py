@@ -71,6 +71,7 @@ class GimbalFacts:
     speed_rpm: float | None = None
     accel: float | None = None
     direction: int = 0
+    clockwise_positive: bool = True
     last_rail_mm: float | None = None
     last_servo_deg: float | None = None
 
@@ -642,6 +643,7 @@ class Player:
                         instr.servo,
                         float(facts.zero_counts or 0),
                         float(facts.counts_per_rev or 0),
+                        clockwise_positive=facts.clockwise_positive,
                     )
                     commands.append(
                         {

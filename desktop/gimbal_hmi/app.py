@@ -20,7 +20,16 @@ from gimbal_hmi.calibration_read import (
     servo_position_probe,
     stepper_position_probe,
 )
-from gimbal_hmi.config_store import SERVO_STATIONS, SM2924_REFERENCE, AppConfig, GimbalCal, load_config, save_config
+from gimbal_hmi.config_store import (
+    SERVO_DIRECTION_CCW,
+    SERVO_DIRECTION_CW,
+    SERVO_STATIONS,
+    SM2924_REFERENCE,
+    AppConfig,
+    GimbalCal,
+    load_config,
+    save_config,
+)
 from gimbal_hmi.firmware_update import FirmwareUpdateDialog
 from gimbal_hmi.geometry import gap_mm_from_theta, plan_servo_return_zero, theta_deg_from_gap
 from gimbal_hmi.link import SerialLink, SimLink, list_serial_ports
@@ -619,6 +628,9 @@ class CalibrationDialog(ttk.Toplevel):
             "lock_reg": tk.StringVar(value=cal.lock_reg),
             "fault_reset_reg": tk.StringVar(value=cal.fault_reset_reg),
         }
+        self.direction_var = tk.StringVar(
+            value=SERVO_DIRECTION_CW if cal.clockwise_positive else SERVO_DIRECTION_CCW
+        )
         frame = ttk.Frame(self, padding=14)
         frame.pack(fill=BOTH, expand=True)
         ttk.Label(
@@ -673,6 +685,16 @@ class CalibrationDialog(ttk.Toplevel):
             ("故障复位寄存器", "fault_reset_reg"),
         ):
             self._row(servo, label, key, SERVO_BG, SERVO_FG)
+        direction_row = tk.Frame(servo, bg=SERVO_BG)
+        direction_row.pack(fill=X, pady=2)
+        tk.Label(direction_row, text="舵机运动方向", width=16, anchor="w", bg=SERVO_BG, fg=SERVO_FG).pack(side=LEFT)
+        ttk.Combobox(
+            direction_row,
+            textvariable=self.direction_var,
+            values=(SERVO_DIRECTION_CW, SERVO_DIRECTION_CCW),
+            state="readonly",
+            width=36,
+        ).pack(side=LEFT, fill=X, expand=True)
         ttk.Button(servo, text="恢复本台站号和每圈 4096", command=self.fill_4096, bootstyle="link").pack(anchor="w")
         ttk.Button(servo, text="恢复默认地址", command=self.fill_reference, bootstyle="link").pack(anchor="w")
         ttk.Label(frame, text=SM2924_REFERENCE["source"], wraplength=480).pack(anchor="w", pady=6)
@@ -745,6 +767,7 @@ class CalibrationDialog(ttk.Toplevel):
         self.vars["counts_per_mm"].set(text)
         for key, variable in self.vars.items():
             setattr(self.card.cal, key, variable.get().strip())
+        self.card.cal.clockwise_positive = self.direction_var.get().strip() != SERVO_DIRECTION_CCW
         self.card.refresh_rail_label()
         self.card.remember_geometry()
         save_config(self.app.config)
@@ -1251,6 +1274,7 @@ class GimbalApp(ttk.Window):
             speed_rpm=number(card.speed_var.get()),
             accel=number(card.acc_var.get()),
             direction=int(card.dir_var.get().split()[0]),
+            clockwise_positive=bool(card.cal.clockwise_positive),
             last_rail_mm=card.last_rail_mm,
             last_servo_deg=card.last_servo_deg,
         )
@@ -1567,6 +1591,7 @@ class GimbalApp(ttk.Window):
             "lock_reg": _blank_number(cal.lock_reg),
             "fault_reset_reg": _blank_number(cal.fault_reset_reg),
             "servo_zero_set": cal.zero_set,
+            "clockwise_positive": bool(cal.clockwise_positive),
         }
         self.send(payload)
 

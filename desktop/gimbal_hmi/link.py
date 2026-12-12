@@ -547,7 +547,13 @@ class SimLink:
                 }
             )
             return
-        counts = theta_to_counts(theta, float(cal["zero_counts"]), float(cal["counts_per_rev"]))
+        clockwise = cal.get("clockwise_positive", True)
+        counts = theta_to_counts(
+            theta,
+            float(cal["zero_counts"]),
+            float(cal["counts_per_rev"]),
+            clockwise_positive=clockwise is not False,
+        )
         if 1 <= gimbal <= 4:
             self.servo_counts[gimbal - 1] = counts
         self._emit(

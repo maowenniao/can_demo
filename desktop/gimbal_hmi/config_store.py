@@ -11,6 +11,8 @@ from pathlib import Path
 # 地址 10 是 ID，11 是波特率（值 2 = 115200），13/14 是角度限制 0–4095，
 # 403 是角度分辨率（值 1，所以一圈 4096）。128 目标位置，129 扭矩开关，
 # 133 锁标志，134 故障复位，257 当前位置。
+SERVO_DIRECTION_CW = "顺时针为正（角度增大计数加）"
+SERVO_DIRECTION_CCW = "逆时针为正（角度增大计数减）"
 SERVO_STATIONS = ("11", "12", "13", "14")
 SERVO_MEMORY_NOTE = (
     "舵机默认值来自实机内存表（固件 2008，舵机版本 2003，发布日期 2022-07-15）。"
@@ -48,6 +50,7 @@ class GimbalCal:
     lock_reg: str = ""
     fault_reset_reg: str = ""
     zero_set: bool = False
+    clockwise_positive: bool = True
     reference_filled: bool = False
 
 
@@ -91,6 +94,8 @@ def ensure_servo_defaults(cal: GimbalCal, index: int) -> None:
 def prepare_gimbal(cal: GimbalCal, index: int) -> GimbalCal:
     ensure_rail_defaults(cal)
     ensure_servo_defaults(cal, index)
+    if not isinstance(cal.clockwise_positive, bool):
+        cal.clockwise_positive = True
     return cal
 
 
