@@ -229,10 +229,19 @@ void setup() {
   // 必须在 begin 之前设置。桌面端也会把每行压短并隔开，两边一起挡住溢出。
   Serial.setRxBufferSize(4096);
   Serial.begin(115200);
+  // UART1：TX=GPIO17，RX=GPIO18，RTS=GPIO21。先 begin 装好驱动，再把 RTS 接到方向脚。
+  // setMode 只能在驱动安装之后调用。UART_MODE_RS485_HALF_DUPLEX 在本框架的
+  // uart_ll_set_mode_rs485_half_duplex 里把 sw_rts 设为 1，空闲时 RTS 输出低电平（接收）；
+  // 移位发送期间硬件把 RTS 拉高（发送）。这和 SP3485EN 的 DE 高发送、/RE 低接收一致，所以不反相。
+  // 硬件会把高电平保持到停止位移出，比在 write 前后手拉 GPIO21 更不容易切早。
   Serial1.begin(BOARD_RS485_BAUD, SERIAL_8N1, BOARD_RS485_RX, BOARD_RS485_TX);
+  if (!Serial1.setPins(BOARD_RS485_RX, BOARD_RS485_TX, -1, BOARD_RS485_EN) ||
+      !Serial1.setMode(UART_MODE_RS485_HALF_DUPLEX)) {
+    Serial.println("{\"evt\":\"err\",\"code\":\"rs485_mode\",\"msg\":\"GPIO21 半双工方向没有打开\"}");
+  }
   Serial.println(
       "{\"evt\":\"hello\",\"fw\":\"0.2.0\",\"board\":\"ESP32-S3-RS485-CAN\",\"sku\":32154,"
-      "\"bus\":\"rs485\",\"baud\":115200,\"stepper_stations\":[1,2,3,4],"
+      "\"bus\":\"rs485\",\"rs485_en\":21,\"baud\":115200,\"stepper_stations\":[1,2,3,4],"
       "\"servo_stations\":[11,12,13,14],\"armed\":false,\"cdc\":\"jsonl\"}");
   g_scan.start(g_runtime);
   emit_scan_event();
