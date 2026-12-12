@@ -4,12 +4,12 @@
 
 | 项 | 值 |
 | --- | --- |
-| 源码 commit | `88f408c2e9a59f632898f46195f528f71546751f` |
-| 短 SHA | `88f408c` |
+| 源码 commit | `fe507e4d85e7f0064ffe8fe523f0bede02caa96a` |
+| 短 SHA | `fe507e4` |
 | 编译命令 | `pio run -e esp32-s3-rs485-can` |
-| 编译日期 | 2026-12-12（firmware.bin 生成于 01:08 UTC） |
+| 编译日期 | 2026-12-12（firmware.bin 生成于 02:31 UTC） |
 
-这次把 UART1 设成硬件半双工，RTS 接到 GPIO21。SP3485EN 的 DE 和 /RE 都接这只脚：发送时为高，空闲时为低。分区表和 bootloader 与 `3e0a26d` 相同。
+这次在左限位回零完成后用 `0xF8` 把当前位置清零。走到指定毫米时先读 `0x2A`，再按与零点的差值发相对运动 `0xF3`。分区表和 bootloader 与 `88f408c` 相同。
 
 ## 文件
 
@@ -17,8 +17,8 @@
 | --- | ---: | --- |
 | `bootloader.bin` | 20096 | `57be7946f0ada18ae40cb1fa1e6794ac903bd97ccc0de06e0291fd2a93431e84` |
 | `partitions.bin` | 3072 | `1d9cca96de0fe07ad7fc0648b9878ddecd9ce565e38b589ad20fea698ed4c80c` |
-| `firmware.bin` | 591680 | `cfaf9d468be9d098873cc7cd973b77c0a662d59ed5cb368fbffa8b5906c507b0` |
-| `gimbal-firmware-88f408c.zip` | 338201 | `83566f71d01a2c5493931b856acb1c2f3e1e45f486e86175f7af93ff27f65426` |
+| `firmware.bin` | 599728 | `8bc635442e6338a2ff08400c7260a904c175d9cb95a5fde23111a831ea16497b` |
+| `gimbal-firmware-fe507e4.zip` | 342722 | `fde0c703fa82f52e71a8b4d20e2c21d83c743af9c3b767e61cc3f74b3364decc` |
 
 zip 里只有上面三个 bin，解压后在该目录烧录即可。`manifest.json` 给桌面「在线升级固件」用，里面是同一份提交号、烧录参数，以及这三个 bin 的大小和 SHA256。
 

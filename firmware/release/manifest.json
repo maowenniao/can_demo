@@ -1,5 +1,5 @@
 {
-  "firmware_commit": "88f408c",
+  "firmware_commit": "fe507e4d85e7f0064ffe8fe523f0bede02caa96a",
   "chip": "esp32s3",
   "baud": 460800,
   "flash_mode": "dio",
@@ -21,8 +21,8 @@
     {
       "name": "firmware.bin",
       "offset": "0x10000",
-      "size": 591680,
-      "sha256": "cfaf9d468be9d098873cc7cd973b77c0a662d59ed5cb368fbffa8b5906c507b0"
+      "size": 599728,
+      "sha256": "8bc635442e6338a2ff08400c7260a904c175d9cb95a5fde23111a831ea16497b"
     }
   ]
 }
