@@ -1,7 +1,7 @@
 {
-  "firmware_commit": "108501d73edc0337074f21eaab34d2d1330ed521",
-  "version": "2026.12.13.1",
-  "notes": "hello 和 ping 的 fw_version、fw_commit 改为带引号的 JSON 字符串，桌面端可以读到固件版本。停止、回零限位、舵机扭矩和设中位读回仍在这一版里。",
+  "firmware_commit": "452a2f4cd943cdaf0cd16d2950565acf999f6284",
+  "version": "2026.12.13.2",
+  "notes": "急停不再给扫描后已确认离线的步进发 0xFC/0xFB，避免空等无应答。hello 和 ping 的 fw_version、fw_commit 仍是带引号的 JSON 字符串。",
   "chip": "esp32s3",
   "baud": 460800,
   "flash_mode": "dio",
@@ -24,7 +24,7 @@
       "name": "firmware.bin",
       "offset": "0x10000",
       "size": 603664,
-      "sha256": "a8557e5f926e8589cbe5754ceb6128e3ac90d517f7a19be1d067826e6a0914da"
+      "sha256": "ee257a02b4d4e7b6769ddec14d8337e7c80df486cc9148771a3b61d3596d31eb"
     }
   ]
 }
