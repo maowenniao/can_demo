@@ -45,7 +45,7 @@
 ## 控制器到主机
 
 ```json
-{"evt":"hello","fw":"0.2.0","fw_version":"2026.12.13.1","fw_commit":"<短 SHA>","bus":"rs485","rs485_en":21,"baud":115200,"stepper_stations":[1,2,3,4],"servo_stations":[11,12,13,14]}
+{"evt":"hello","fw":"0.2.0","fw_version":"2026.12.13.2","fw_commit":"<短 SHA>","bus":"rs485","rs485_en":21,"baud":115200,"stepper_stations":[1,2,3,4],"servo_stations":[11,12,13,14]}
 {"evt":"ack","cmd":"stepper","ok":true,"gimbal":1,"station":1,"op":"abs","adu":"011000F2..."}
 {"evt":"ack","cmd":"servo","ok":false,"station":11,"theta_deg":30,"counts":null,"code":"uncalibrated"}
 {"evt":"modbus_rx","hex":"..."}
