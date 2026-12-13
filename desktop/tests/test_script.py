@@ -19,7 +19,7 @@ def _facts(**kwargs) -> list[GimbalFacts]:
         target_reg=128,
         position_reg=257,
         rail_homed=True,
-        speed_rpm=100,
+        mm_per_s=50,
         accel=10,
     )
     rows = []
@@ -96,7 +96,7 @@ def test_lead_75_converts_speed_and_accepts_rail_move():
     assert abs(converted - 20) < 1e-9
     assert bus_rpm(converted) == 20
     script = parse_script("gscr 1\nset rail_speed 10\nHOME G1\nMOVE G1 rail=100\n")
-    facts = _facts(counts_per_mm=ratio, pulses_per_rev=51200, rail_homed=False, speed_rpm=100, accel=20)
+    facts = _facts(counts_per_mm=ratio, pulses_per_rev=51200, rail_homed=False, mm_per_s=10, accel=20)
     assert preflight(script, facts, connected=True, armed=True) is None
     player = Player()
     assert player.begin(script, facts, connected=True, armed=True, loops=1)
@@ -109,6 +109,19 @@ def test_lead_75_converts_speed_and_accepts_rail_move():
     assert move["gimbal"] == 1
     assert move["mm"] == 100
     assert move["speed_rpm"] == 20
+    home = next(item for item in sent if item.get("op") == "home_limit")
+    assert home["speed_rpm"] == 20
+    fast = parse_script("gscr 1\nHOME G1\n")
+    fast_facts = _facts(counts_per_mm=ratio, pulses_per_rev=51200, mm_per_s=80, accel=20)
+    assert preflight(fast, fast_facts, connected=True, armed=True) is None
+    fast_player = Player()
+    assert fast_player.begin(fast, fast_facts, connected=True, armed=True, loops=1)
+    fast_sent = fast_player.pump(0)
+    assert fast_sent[0]["op"] == "home_limit"
+    assert fast_sent[0]["speed_rpm"] == 100
+    missing = parse_script("gscr 1\nHOME G1\n")
+    reason = preflight(missing, _facts(mm_per_s=None), connected=True, armed=True)
+    assert reason is not None and "大于 0" in reason
     assert all(item.get("gimbal") == 1 for item in sent)
 
 

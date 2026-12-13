@@ -34,7 +34,7 @@ from gimbal_hmi.firmware_update import FirmwareUpdateDialog
 from gimbal_hmi.geometry import gap_mm_from_theta, plan_servo_return_zero, theta_deg_from_gap
 from gimbal_hmi.link import SerialLink, SimLink, list_serial_ports
 from gimbal_hmi.presence import SERVO_STATIONS, STEPPER_STATIONS, command_block_reason
-from gimbal_hmi.rail import MOTOR_REVS_PER_SCREW_REV, counts_text_from_inputs, plan_rail_move
+from gimbal_hmi.rail import MOTOR_REVS_PER_SCREW_REV, counts_text_from_inputs, plan_homing_speed, plan_rail_move
 from gimbal_hmi.script import GimbalFacts, Player, Recorder, ScriptError, format_number, parse_script
 
 NAMES = ("G1", "G2", "G3", "G4")
@@ -185,8 +185,7 @@ class GimbalCard(ttk.Labelframe):
         step = self._block(columns, "直线导轨 / 步进", STEPPER_BG, STEPPER_FG)
         step.grid(row=0, column=1, sticky="nsew", padx=(4, 0))
         self.dir_var = tk.StringVar(value="0 正转")
-        self.acc_var = tk.StringVar()
-        self.speed_var = tk.StringVar()
+        self.acc_var = tk.StringVar(value="20")
         self.target_mm_var = tk.StringVar()
         self.mm_s_var = tk.StringVar()
         self.position_var = tk.StringVar(value="当前位置: 未归零")
@@ -220,17 +219,13 @@ class GimbalCard(ttk.Labelframe):
             dir_row, textvariable=self.dir_var, values=("0 正转", "1 反转"), width=10, state="readonly"
         ).pack(side=LEFT, padx=4)
         self._inline(step, "加速度", self.acc_var, STEPPER_BG, STEPPER_FG)
-        self._inline(step, "速度 RPM", self.speed_var, STEPPER_BG, STEPPER_FG)
+        self._inline(step, "速度 mm/s", self.mm_s_var, STEPPER_BG, STEPPER_FG)
         move = tk.Frame(step, bg=STEPPER_BG)
         move.pack(fill=X, pady=(6, 0))
         tk.Label(move, text="距零点 mm", bg=STEPPER_BG, fg=STEPPER_FG).pack(side=LEFT)
         target_entry = ttk.Entry(move, textvariable=self.target_mm_var, width=8)
         target_entry.pack(side=LEFT, padx=4)
         self.motion_entries.append(target_entry)
-        tk.Label(move, text="速度 mm/s", bg=STEPPER_BG, fg=STEPPER_FG).pack(side=LEFT)
-        speed_entry = ttk.Entry(move, textvariable=self.mm_s_var, width=8)
-        speed_entry.pack(side=LEFT, padx=4)
-        self.motion_entries.append(speed_entry)
         self.position_label = tk.Label(
             step,
             textvariable=self.position_var,
@@ -493,12 +488,25 @@ class GimbalCard(ttk.Labelframe):
     def read_arrived(self) -> None:
         self.app.send({"cmd": "stepper", "gimbal": self.index + 1, "op": "read_arrived"})
 
+    def _homing_plan(self) -> tuple[dict | None, str | None]:
+        per_mm, pulses, ratio_error = rail_counts_for(self.cal)
+        if ratio_error:
+            return None, ratio_error + "。不下发。"
+        return plan_homing_speed(
+            self.mm_s_var.get(),
+            counts_per_mm_value=per_mm,
+            pulses_per_rev=pulses,
+        )
+
     def home_limit(self, kind: int) -> None:
         try:
             direction = int(self.dir_var.get().split()[0])
-            speed = int(float(self.speed_var.get()))
-        except ValueError:
-            self.status.set("有限位回零需要左归零方向和速度。速度没有默认值。")
+        except (ValueError, IndexError):
+            self.status.set("有限位回零需要左归零方向。")
+            return
+        planned, reason = self._homing_plan()
+        if reason or planned is None:
+            self.status.set(reason or "回零速度无效")
             return
         if kind == 2 and self.app.link is not None and self.app.armed.get():
             self.app.record_home(self.index)
@@ -511,10 +519,12 @@ class GimbalCard(ttk.Labelframe):
                 "op": "home_limit",
                 "kind": kind,
                 "dir": direction,
-                "speed_rpm": speed,
+                "speed_rpm": planned["speed_rpm"],
             }
         )
-        if kind == 2:
+        if kind == 2 and planned["capped"]:
+            self.status.set("左有限位回零已按 50 mm/s 封顶执行。先打开两端限位，到位后把当前位置清零。")
+        elif kind == 2:
             self.status.set("正在左限位回零：先打开两端限位，到位后把当前位置清零。")
 
     def open_calibration(self) -> None:
@@ -529,24 +539,27 @@ class GimbalCard(ttk.Labelframe):
             return
         try:
             direction = int(self.dir_var.get().split()[0])
-            speed = int(float(self.speed_var.get()))
-        except ValueError:
-            self.status.set("校准需要方向和回零速度。速度没有默认值。")
+        except (ValueError, IndexError):
+            self.status.set("校准需要左归零方向。")
             return
-        if speed < 1 or speed > 6000:
-            self.status.set("回零速度须为 1–6000 RPM。")
+        planned, reason = self._homing_plan()
+        if reason or planned is None:
+            self.status.set(reason or "回零速度无效")
             return
         self.app.send_gimbal_config(self.index)
         if self.app.recorder.recording:
             self.app.script_status.set("校准不会写入脚本。")
-        self.status.set(f"{NAMES[self.index]} 正在校准。只动这一台的步进和舵机。")
+        if planned["capped"]:
+            self.status.set(f"{NAMES[self.index]} 正在校准，回零已按 50 mm/s 封顶。只动这一台的步进和舵机。")
+        else:
+            self.status.set(f"{NAMES[self.index]} 正在校准。只动这一台的步进和舵机。")
         self.app.send(
             {
                 "cmd": "stepper",
                 "gimbal": self.index + 1,
                 "op": "calibrate",
                 "dir": direction,
-                "speed_rpm": speed,
+                "speed_rpm": planned["speed_rpm"],
             }
         )
 
@@ -1275,7 +1288,7 @@ class GimbalApp(ttk.Window):
             position_reg=whole(card.cal.position_reg),
             torque_reg=whole(card.cal.torque_reg),
             rail_homed=card.rail_homed,
-            speed_rpm=number(card.speed_var.get()),
+            mm_per_s=number(card.mm_s_var.get()),
             accel=number(card.acc_var.get()),
             direction=int(card.dir_var.get().split()[0]),
             clockwise_positive=bool(card.cal.clockwise_positive),

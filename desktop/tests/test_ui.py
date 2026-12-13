@@ -84,6 +84,8 @@ def test_cards_separate_motors_and_keep_status_visible():
             assert "本台组合" in text
             assert "校准" in text
             assert "1–200" in text
+            assert "速度 RPM" not in text
+            assert card.acc_var.get() == "20"
             assert card.hint_label.cget("text").endswith("加减速度必须是 1–200。")
             bottom = card.status_label.winfo_rooty() + card.status_label.winfo_height()
             window_bottom = app.winfo_rooty() + app.winfo_height()
@@ -211,7 +213,9 @@ def test_sim_move_to_specified_position():
         app.connect_sim()
         app.arm()
         card = app.cards[0]
-        card.speed_var.set("100")
+        card.acc_var.set("20")
+        assert card.acc_var.get() == "20"
+        card.mm_s_var.set("10")
         card.home_limit(2)
         assert card.position_var.get() == "当前位置: 0.0 mm"
         assert card.rail_homed
@@ -229,6 +233,13 @@ def test_sim_move_to_specified_position():
         card.target_mm_var.set("40")
         card.move_to_position()
         assert "零点未知" in card.status.get()
+        card.mm_s_var.set("80")
+        card.home_limit(2)
+        assert "50 mm/s" in card.status.get()
+        assert '"speed_rpm": 100' in app.log.text.get("1.0", "end") or '"speed_rpm":100' in app.log.text.get("1.0", "end")
+        card.mm_s_var.set("")
+        card.home_limit(2)
+        assert "大于 0" in card.status.get()
         card.rail_homed = True
         app.cards[1].show_platform("absent")
         app.cards[1].rail_homed = True

@@ -144,3 +144,38 @@ def test_move_refuses_offline_fault_locked_and_unknown_zero():
     assert locked is None and locked_reason == "请先解锁"
     assert lost is None and lost_reason is not None and "零点未知" in lost_reason
     assert "武装" not in " ".join(item or "" for item in (offline_reason, fault_reason, locked_reason, lost_reason))
+
+
+def test_homing_speed_caps_at_50_mm_s_and_rejects_bad_input():
+    from gimbal_hmi.rail import HOMING_MAX_MM_S, plan_homing_speed
+
+    assert HOMING_MAX_MM_S == 50.0
+    as_written, reason = plan_homing_speed(
+        "10",
+        counts_per_mm_value=51200 / 30,
+        pulses_per_rev=51200,
+    )
+    assert reason is None and as_written is not None
+    assert as_written["capped"] is False
+    assert as_written["speed_rpm"] == 20
+    exact, exact_reason = plan_homing_speed(
+        "50",
+        counts_per_mm_value=51200 / 30,
+        pulses_per_rev=51200,
+    )
+    assert exact_reason is None and exact is not None
+    assert exact["capped"] is False
+    assert exact["speed_rpm"] == 100
+    capped, capped_reason = plan_homing_speed(
+        "80",
+        counts_per_mm_value=51200 / 30,
+        pulses_per_rev=51200,
+    )
+    assert capped_reason is None and capped is not None
+    assert capped["capped"] is True
+    assert capped["mm_per_s"] == 50
+    assert capped["speed_rpm"] == 100
+    for text in ("", "快", "0", "-1", "nan"):
+        planned, bad = plan_homing_speed(text, counts_per_mm_value=51200 / 30, pulses_per_rev=51200)
+        assert planned is None
+        assert bad is not None and "大于 0" in bad

@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import math
 import re
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
 from gimbal_hmi.geometry import theta_to_counts
-from gimbal_hmi.rail import bus_rpm, rpm_from_mm_s
+from gimbal_hmi.rail import bus_rpm, plan_homing_speed, rpm_from_mm_s
 
 # 主站放弃等待的上限，不是手册里的到位时间。
 HOST_IDLE_TIMEOUT_MS = 10_000
@@ -68,7 +69,7 @@ class GimbalFacts:
     position_reg: int | None = None
     torque_reg: int | None = None
     rail_homed: bool = False
-    speed_rpm: float | None = None
+    mm_per_s: float | None = None
     accel: float | None = None
     direction: int = 0
     clockwise_positive: bool = True
@@ -206,7 +207,7 @@ def preflight(
     for instr in script.instructions:
         if instr.kind == "HOME":
             for index in instr.gimbals:
-                reason = _need_speed(facts[index], index)
+                reason = _need_homing_speed(facts[index], index)
                 if reason:
                     return reason
                 homed[index] = True
@@ -220,7 +221,7 @@ def preflight(
                     if script.rail_speed is not None:
                         reason = _need_rail_rpm(script.rail_speed, facts[index], index)
                     else:
-                        reason = _need_speed(facts[index], index)
+                        reason = _need_move_speed(facts[index], index)
                     if reason:
                         return reason
                     if facts[index].accel is None or not 1 <= facts[index].accel <= 200:
@@ -234,9 +235,29 @@ def preflight(
     return None
 
 
-def _need_speed(facts: GimbalFacts, index: int) -> str | None:
-    if facts.speed_rpm is None or not 0 <= facts.speed_rpm <= 6000:
-        return f"{_name(index)} 的速度 RPM 未填写。不把 mm/s 猜成转速"
+def _need_move_speed(facts: GimbalFacts, index: int) -> str | None:
+    if facts.mm_per_s is None or not math.isfinite(facts.mm_per_s) or facts.mm_per_s < 0:
+        return f"{_name(index)} 的速度 mm/s 需要是大于或等于 0 的数字"
+    sped = bus_rpm(
+        rpm_from_mm_s(
+            facts.mm_per_s,
+            counts_per_mm_value=facts.counts_per_mm,
+            counts_per_rev=facts.pulses_per_rev,
+        )
+    )
+    if not 0 <= sped <= 6000:
+        return f"{_name(index)} 由 mm/s 换算的转速 {sped} 超出 0–6000 RPM"
+    return None
+
+
+def _need_homing_speed(facts: GimbalFacts, index: int) -> str | None:
+    _planned, reason = plan_homing_speed(
+        "" if facts.mm_per_s is None else str(facts.mm_per_s),
+        counts_per_mm_value=facts.counts_per_mm,
+        pulses_per_rev=facts.pulses_per_rev,
+    )
+    if reason:
+        return f"{_name(index)} {reason}"
     return None
 
 
@@ -253,10 +274,11 @@ def _need_rail_rpm(mm_per_s: float, facts: GimbalFacts, index: int) -> str | Non
 
 
 def rail_move_rpm(script: Script, facts: GimbalFacts) -> int:
-    if script.rail_speed is None:
-        return int(round(facts.speed_rpm or 0))
+    mm_per_s = script.rail_speed if script.rail_speed is not None else facts.mm_per_s
+    if mm_per_s is None:
+        return 0
     exact = rpm_from_mm_s(
-        script.rail_speed,
+        mm_per_s,
         counts_per_mm_value=facts.counts_per_mm,
         counts_per_rev=facts.pulses_per_rev,
     )
@@ -608,6 +630,11 @@ class Player:
             facts = self._facts[index]
             self._touched.add(index)
             if instr.kind == "HOME":
+                planned, _reason = plan_homing_speed(
+                    "" if facts.mm_per_s is None else str(facts.mm_per_s),
+                    counts_per_mm_value=facts.counts_per_mm,
+                    pulses_per_rev=facts.pulses_per_rev,
+                )
                 commands.append(
                     {
                         "cmd": "stepper",
@@ -615,7 +642,7 @@ class Player:
                         "op": "home_limit",
                         "kind": 2,
                         "dir": facts.direction,
-                        "speed_rpm": int(facts.speed_rpm or 0),
+                        "speed_rpm": 0 if planned is None else planned["speed_rpm"],
                     }
                 )
                 self._pending.append(Pending(index, "home"))

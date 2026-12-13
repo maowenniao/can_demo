@@ -16,6 +16,7 @@ HANDBOOK_COUNTS_PER_REV = 51200
 MOTOR_REVS_PER_SCREW_REV = 2.5
 RAIL_MIN_MM = 0.0
 RAIL_MAX_MM = 2000.0
+HOMING_MAX_MM_S = 50.0
 
 
 def rail_mm_per_motor_rev(
@@ -64,6 +65,46 @@ def rpm_from_mm_s(
 def bus_rpm(exact_rpm: float) -> int:
     """Modbus 速度字段是整数 RPM。先按精确比值算出转速，再四舍五入到整数。"""
     return int(round(exact_rpm))
+
+
+def plan_homing_speed(
+    mm_per_s_text: str,
+    *,
+    counts_per_mm_value: float | None,
+    pulses_per_rev: float | None,
+) -> tuple[dict | None, str | None]:
+    """回零和校准共用「速度 mm/s」，并封顶 50 mm/s。
+
+    不超过 50 时按填写值换算。超过 50 时按 50 mm/s 换算。
+    默认导程 75 mm、减速比 2.5 时，50 mm/s 是 100 RPM。
+    换算结果必须落在 1–6000 RPM。空、非数字或不大于 0 时拒绝。
+    """
+    try:
+        requested = float(str(mm_per_s_text).strip())
+    except (TypeError, ValueError):
+        return None, "回零速度 mm/s 需要是大于 0 的数字"
+    if not math.isfinite(requested) or requested <= 0:
+        return None, "回零速度 mm/s 需要是大于 0 的数字"
+    capped = requested > HOMING_MAX_MM_S
+    used = HOMING_MAX_MM_S if capped else requested
+    speed = bus_rpm(
+        rpm_from_mm_s(
+            used,
+            counts_per_mm_value=counts_per_mm_value,
+            counts_per_rev=pulses_per_rev,
+        )
+    )
+    if not 1 <= speed <= 6000:
+        return None, f"由 mm/s 换算的回零转速 {speed} 超出 1–6000 RPM"
+    return (
+        {
+            "requested_mm_per_s": requested,
+            "mm_per_s": used,
+            "speed_rpm": speed,
+            "capped": capped,
+        },
+        None,
+    )
 
 
 def format_counts_per_mm(
