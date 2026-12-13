@@ -287,10 +287,9 @@ int main() {
   expect(fault_read.actions.empty() && fault_read.json.find("platform_fault") != std::string::npos,
          "fault platform is not polled");
   auto estop_online = hostcmd::handle_line(scan_runtime, "{\"cmd\":\"estop\"}");
-  expect(estop_online.actions.size() == 8, "estop reaches every stepper");
-  expect(estop_online.actions[0].station == 1 && estop_online.actions[2].station == 2 &&
-             estop_online.actions[6].station == 4,
-         "estop does not skip a down stepper");
+  expect(estop_online.actions.size() == 4, "estop skips steppers already known down");
+  expect(estop_online.actions[0].station == 1 && estop_online.actions[2].station == 3,
+         "online steppers still get the brake, down stations 2 and 4 do not");
   expect(estop_online.abort_scan, "estop aborts a scan");
   scan_runtime.stepper_link[0] = hostcmd::kLinkUp;
   scan_runtime.servo_link[0] = hostcmd::kLinkDown;

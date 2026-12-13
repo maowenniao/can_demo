@@ -38,12 +38,32 @@ def test_calibration_save_sends_clockwise_positive_false(tmp_path, monkeypatch):
     app = GimbalApp()
     try:
         dialog = CalibrationDialog(app, app.cards[0])
+        dialog.geometry("640x420")
+        dialog.update_idletasks()
+        dialog.update()
         assert dialog.direction_var.get() == SERVO_DIRECTION_CW
+        save_bottom = dialog.save_button.winfo_rooty() + dialog.save_button.winfo_height()
+        assert save_bottom <= dialog.winfo_rooty() + dialog.winfo_height() + 4
+        labels = []
+
+        def walk(widget) -> None:
+            try:
+                labels.append(str(widget.cget("text")))
+            except Exception:
+                pass
+            for child in widget.winfo_children():
+                walk(child)
+
+        walk(dialog)
+        assert "取消" in labels
+        assert "保存" in labels
         dialog.direction_var.set(SERVO_DIRECTION_CCW)
         dialog.save()
         assert app.config.gimbals[0].clockwise_positive is False
         log = app.log.text.get("1.0", "end")
         assert '"clockwise_positive": false' in log
+        saved = json.loads((tmp_path / "hmi.json").read_text(encoding="utf-8"))
+        assert saved["gimbals"][0]["clockwise_positive"] is False
     finally:
         app.destroy()
 

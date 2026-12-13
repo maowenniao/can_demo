@@ -118,6 +118,11 @@ Result handle_line(Runtime& runtime, const std::string& line) {
         result.actions.clear();
         return result;
       }
+      // 扫描后已确认不在线的步进不再发 0xFC/0xFB。否则每台空等 100 ms，
+      // 桌面日志会连着出现「这一笔没有等到应答」。尚未扫描的站仍要停。
+      if (runtime.stepper_link[i] == kLinkDown) {
+        continue;
+      }
       const bool this_home = (home_rail && home_gimbal == i + 1) || (home_calib && calib_gimbal == i + 1);
       if (this_home) {
         result.actions.push_back(

@@ -311,6 +311,7 @@ class GimbalCard(ttk.Labelframe):
         self._track_target: float | None = None
         self._track_after_id = None
         self._track_token = 0
+        self._sample_token = 0
         self._homing = False
         tk.Label(
             step,
@@ -364,6 +365,7 @@ class GimbalCard(ttk.Labelframe):
         self._arrive_after_id = None
         self.pending_target_mm = None
         self._track_target = None
+        self._sample_token += 1
         if after_id is not None:
             try:
                 self.app.after_cancel(after_id)
@@ -425,11 +427,18 @@ class GimbalCard(ttk.Labelframe):
         if read_back and self.app.link is not None:
             self.request_position_sample()
 
-    def request_position_sample(self) -> None:
-        self.app.after(80, self._send_position_sample)
+    def request_position_sample(self, delay_ms: int = 80) -> None:
+        self._sample_token += 1
+        token = self._sample_token
+        self.app.after(max(1, delay_ms), lambda mark=token: self._send_position_sample(mark))
 
-    def _send_position_sample(self) -> None:
+    def _send_position_sample(self, token: int) -> None:
+        if token != self._sample_token:
+            return
         if self.app.link is None or not self.rail_homed or self._homing:
+            return
+        # 未接入的站读 0x2A 不会有应答，固件会报「这一笔只读没有得到可用数据」。
+        if self.platform_state != "online":
             return
         self.app.send({"cmd": "stepper", "gimbal": self.index + 1, "op": "read_pos"})
 
@@ -1130,17 +1139,31 @@ class CalibrationDialog(ttk.Toplevel):
         self.direction_var = tk.StringVar(
             value=SERVO_DIRECTION_CW if cal.clockwise_positive else SERVO_DIRECTION_CCW
         )
-        frame = ttk.Frame(self, padding=14)
-        frame.pack(fill=BOTH, expand=True)
+        self.resizable(True, True)
+        shell = ttk.Frame(self, padding=(8, 8, 8, 6))
+        shell.pack(fill=BOTH, expand=True)
+        shell.rowconfigure(0, weight=1)
+        shell.columnconfigure(0, weight=1)
+        scroll_host = ttk.Frame(shell)
+        scroll_host.grid(row=0, column=0, sticky="nsew")
+        self._form_canvas = tk.Canvas(scroll_host, highlightthickness=0, bd=0)
+        scroll = ttk.Scrollbar(scroll_host, orient="vertical", command=self._form_canvas.yview)
+        self._form_canvas.configure(yscrollcommand=scroll.set)
+        scroll.pack(side=RIGHT, fill="y")
+        self._form_canvas.pack(side=LEFT, fill=BOTH, expand=True)
+        form = ttk.Frame(self._form_canvas, padding=8)
+        self._form_window = self._form_canvas.create_window((0, 0), window=form, anchor="nw")
+        form.bind("<Configure>", self._fit_calibration_form)
+        self._form_canvas.bind("<Configure>", self._fit_calibration_form)
         ttk.Label(
-            frame,
+            form,
             text=(
                 "导程是丝杆一圈的行程，默认 75 mm。减速比默认 2.5：电机转 2.5 圈，丝杆转 1 圈。"
                 "改导程、减速比或每圈脉冲时，counts/mm 自动按「每圈脉冲 × 减速比 / 导程」计算。"
             ),
             wraplength=480,
         ).pack(anchor="w", pady=(0, 8))
-        stepper = self._section(frame, "直线导轨 / 步进", STEPPER_BG, STEPPER_FG)
+        stepper = self._section(form, "直线导轨 / 步进", STEPPER_BG, STEPPER_FG)
         for label, key in (
             ("步进每圈脉冲", "pulses_per_rev"),
             ("导程 mm/圈", "lead_mm"),
@@ -1161,7 +1184,7 @@ class CalibrationDialog(ttk.Toplevel):
             command=self.fill_51200,
             bootstyle="link",
         ).pack(anchor="w")
-        servo = self._section(frame, "摇臂 / 舵机", SERVO_BG, SERVO_FG)
+        servo = self._section(form, "摇臂 / 舵机", SERVO_BG, SERVO_FG)
         tk.Label(
             servo,
             text=(
@@ -1215,15 +1238,19 @@ class CalibrationDialog(ttk.Toplevel):
         ).pack(side=LEFT, fill=X, expand=True)
         ttk.Button(servo, text="恢复本台站号和每圈 4096", command=self.fill_4096, bootstyle="link").pack(anchor="w")
         ttk.Button(servo, text="恢复默认地址", command=self.fill_reference, bootstyle="link").pack(anchor="w")
-        ttk.Label(frame, text=SM2924_REFERENCE["source"], wraplength=480).pack(anchor="w", pady=6)
-        read_row = ttk.Frame(frame)
+        ttk.Label(form, text=SM2924_REFERENCE["source"], wraplength=480).pack(anchor="w", pady=6)
+        read_row = ttk.Frame(form)
         read_row.pack(fill=X, pady=(4, 0))
         ttk.Button(read_row, text="从设备读取", command=self.read_from_device).pack(side=LEFT)
         self.use_zero_button = ttk.Button(read_row, text="用作 θ0", command=self.use_as_zero)
         self.use_zero_button.pack(side=LEFT, padx=8)
         self.read_report = tk.StringVar(value="尚未读取。\n" + notes_text())
-        ttk.Label(frame, textvariable=self.read_report, wraplength=480, justify="left").pack(anchor="w", pady=6)
-        ttk.Button(frame, text="保存", command=self.save, bootstyle="success").pack(anchor="e", pady=8)
+        ttk.Label(form, textvariable=self.read_report, wraplength=480, justify="left").pack(anchor="w", pady=6)
+        bar = ttk.Frame(shell)
+        bar.grid(row=1, column=0, sticky="ew", pady=(8, 0))
+        ttk.Button(bar, text="取消", command=self._close).pack(side=RIGHT)
+        self.save_button = ttk.Button(bar, text="保存", command=self.save, bootstyle="success")
+        self.save_button.pack(side=RIGHT, padx=(0, 8))
         self.pending_position: int | None = None
         self._servo_probe = servo_position_probe("")
         self._stepper_probe = stepper_position_probe()
@@ -1231,9 +1258,51 @@ class CalibrationDialog(ttk.Toplevel):
         self._read_lines: dict[str, str] = {}
         self._token = 0
         self.protocol("WM_DELETE_WINDOW", self._close)
+        self._bind_calibration_scroll(form)
+        self._bind_calibration_scroll(self._form_canvas)
         self.update_idletasks()
-        self.geometry(f"{max(560, self.winfo_reqwidth())}x{self.winfo_reqheight()}")
+        screen_h = max(int(self.winfo_screenheight()), 1)
+        screen_w = max(int(self.winfo_screenwidth()), 1)
+        form.update_idletasks()
+        bar.update_idletasks()
+        chrome = bar.winfo_reqheight() + 28
+        desired_h = form.winfo_reqheight() + chrome
+        height = min(desired_h, max(360, int(screen_h * 0.85)))
+        width = min(max(580, form.winfo_reqwidth() + 36), int(screen_w * 0.92))
+        self._form_canvas.configure(height=max(160, height - chrome), width=max(520, width - 36))
+        self.geometry(f"{width}x{height}")
+        self.minsize(520, min(360, height))
         polish_buttons(self)
+
+    def _fit_calibration_form(self, _event=None) -> None:
+        canvas = getattr(self, "_form_canvas", None)
+        if canvas is None:
+            return
+        try:
+            canvas.configure(scrollregion=canvas.bbox("all"))
+            canvas.itemconfigure(self._form_window, width=canvas.winfo_width())
+        except tk.TclError:
+            return
+
+    def _bind_calibration_scroll(self, widget: tk.Misc) -> None:
+        widget.bind("<MouseWheel>", self._scroll_calibration, add="+")
+        widget.bind("<Button-4>", self._scroll_calibration, add="+")
+        widget.bind("<Button-5>", self._scroll_calibration, add="+")
+        for child in widget.winfo_children():
+            self._bind_calibration_scroll(child)
+
+    def _scroll_calibration(self, event) -> str:
+        canvas = getattr(self, "_form_canvas", None)
+        if canvas is None:
+            return ""
+        if getattr(event, "delta", 0):
+            steps = int(-event.delta / 120) or (-1 if event.delta > 0 else 1)
+            canvas.yview_scroll(steps, "units")
+        elif getattr(event, "num", None) == 4:
+            canvas.yview_scroll(-3, "units")
+        elif getattr(event, "num", None) == 5:
+            canvas.yview_scroll(3, "units")
+        return "break"
 
     def _section(self, parent, title: str, bg: str, fg: str) -> tk.Frame:
         block = tk.Frame(parent, bg=bg, padx=10, pady=8)
@@ -2353,7 +2422,9 @@ class GimbalApp(ttk.Window):
     def _follow_motion(self, payload: dict) -> None:
         if payload.get("cmd") == "estop":
             for card in getattr(self, "cards", []):
-                card.request_position_sample()
+                # 急停帧还在总线上时立刻读位置，在线轴也会被算成无应答。
+                if card.platform_state == "online" and card.rail_homed:
+                    card.request_position_sample(400)
             return
         if payload.get("cmd") == "stepper" and payload.get("op") == "stop":
             card = self._motion_card(payload)

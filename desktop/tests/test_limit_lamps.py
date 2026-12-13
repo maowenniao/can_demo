@@ -303,6 +303,30 @@ def test_reconnect_shows_the_limit_from_the_known_position():
         app.destroy()
 
 
+def test_estop_read_skips_absent_axes_and_is_not_sent_immediately():
+    app = GimbalApp()
+    try:
+        app.connect_sim()
+        online = app.cards[0]
+        absent = app.cards[1]
+        online.show_platform("online")
+        online.rail_homed = True
+        absent.show_platform("absent")
+        absent.rail_homed = True
+        app.estop()
+        log = app.log.text.get("1.0", "end")
+        assert "read_pos" not in log
+        absent._send_position_sample(absent._sample_token)
+        assert "read_pos" not in app.log.text.get("1.0", "end")
+        online._send_position_sample(online._sample_token)
+        log = app.log.text.get("1.0", "end")
+        reads = [line for line in log.splitlines() if "read_pos" in line]
+        assert reads
+        assert all('"gimbal": 2' not in line and '"gimbal":2' not in line for line in reads)
+    finally:
+        app.destroy()
+
+
 def _has_note(card) -> bool:
     found = []
 
