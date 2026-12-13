@@ -92,8 +92,7 @@ Result handle_line(Runtime& runtime, const std::string& line) {
   const std::string cmd = obj.str("cmd");
   if (cmd == "ping") {
     result.json = std::string("{\"evt\":\"ack\",\"cmd\":\"ping\",\"ok\":true,\"bus\":\"rs485\",\"armed\":") +
-                  (runtime.armed ? "true" : "false") + ",\"fw_version\":" + FW_VERSION +
-                  ",\"fw_commit\":" + FW_COMMIT + "}";
+                  (runtime.armed ? "true" : "false") + "," + fw_identity_json() + "}";
     return result;
   }
   if (cmd == "arm") {

@@ -1,4 +1,5 @@
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include <string>
@@ -20,6 +21,33 @@ static void expect(bool cond, const char* name) {
   }
 }
 
+static void expect_quoted_identity(const std::string& json, const char* name) {
+  const std::string version = FW_VERSION;
+  const std::string commit = FW_COMMIT;
+  expect(!version.empty() && version.find('"') == std::string::npos, "fw_version literal is a plain string");
+  expect(!commit.empty() && commit.find('"') == std::string::npos, "fw_commit literal is a plain string");
+  expect(json.find(std::string("\"fw_version\":") + version) == std::string::npos, "fw_version is not a bare token");
+  expect(json.find(std::string("\"fw_commit\":") + commit) == std::string::npos, "fw_commit is not a bare token");
+  expect(json.find("\"fw_version\":\"" + version + "\"") != std::string::npos, "fw_version is quoted");
+  expect(json.find("\"fw_commit\":\"" + commit + "\"") != std::string::npos, "fw_commit is quoted");
+  const std::string path = std::string("/tmp/gimbal_") + name + ".json";
+  FILE* file = fopen(path.c_str(), "wb");
+  expect(file != nullptr, "json sample file");
+  if (file == nullptr) {
+    return;
+  }
+  fwrite(json.data(), 1, json.size(), file);
+  fclose(file);
+  const std::string command =
+      "python3 -c \"import json; d=json.load(open('" + path +
+      "')); assert isinstance(d.get('fw_version'), str) and d['fw_version']=='" + version +
+      "'; assert isinstance(d.get('fw_commit'), str) and d['fw_commit']=='" + commit + "'\"";
+  if (std::system(command.c_str()) != 0) {
+    fprintf(stderr, "FAIL %s json: %s\n", name, json.c_str());
+    ++g_failed;
+  }
+}
+
 static std::string hex(const std::vector<uint8_t>& bytes) {
   static const char* kHex = "0123456789ABCDEF";
   std::string out;
@@ -37,8 +65,8 @@ int main() {
   hostcmd::Runtime version_runtime;
   auto ping = hostcmd::handle_line(version_runtime, "{\"cmd\":\"ping\"}");
   expect(ping.actions.empty(), "ping has no bus frame");
-  expect(ping.json.find(std::string("\"fw_version\":") + FW_VERSION) != std::string::npos, "ping fw_version");
-  expect(ping.json.find(std::string("\"fw_commit\":") + FW_COMMIT) != std::string::npos, "ping fw_commit");
+  expect_quoted_identity(ping.json, "ping");
+  expect_quoted_identity(firmware_hello_json(), "hello");
   expect(ping.json.find("\"armed\":false") != std::string::npos, "ping reports armed");
 
   auto abs_frame = modbus::write_multiple(
