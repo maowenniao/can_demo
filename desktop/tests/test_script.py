@@ -1,4 +1,18 @@
-from gimbal_hmi.script import GimbalFacts, Player, Recorder, ScriptError, parse_script, preflight
+from gimbal_hmi.geometry import theta_to_counts
+
+SERVO_SETTLE_AFTER_MS = 400
+from gimbal_hmi.script import (
+    HOME_IDLE_FLOOR_MS,
+    IDLE_FLOOR_MS,
+    INFLIGHT_RETRY_MS,
+    POLL_RETRY_MS,
+    GimbalFacts,
+    Player,
+    Recorder,
+    ScriptError,
+    parse_script,
+    preflight,
+)
 
 SAMPLE = """
 # 示例
@@ -185,6 +199,130 @@ def test_playback_move_then_idle_and_estop():
     other.estop()
     assert other.state == "aborted"
     assert other.pump(30) == []
+
+
+def _start(script_text: str, **facts):
+    script = parse_script(script_text)
+    player = Player()
+    assert player.begin(script, _facts(**facts), connected=True, armed=True, loops=1)
+    return player
+
+
+def test_poll_repeats_until_stepper_and_servo_are_idle():
+    rail = _start("gscr 1\nMOVE G1 rail=10\nWAIT_IDLE G1\n")
+    assert rail.pump(0)[0]["op"] == "abs_mm"
+    first = rail.pump(10)
+    assert first[0]["op"] == "read_arrived"
+    rail.feed({"evt": "reg_read", "ok": True, "station": 1, "fc": 4, "reg": 0x30, "values": [0]})
+    assert rail.pump(10) == []
+    second = rail.pump(10 + POLL_RETRY_MS)
+    assert second[0]["op"] == "read_arrived"
+    rail.feed({"evt": "reg_read", "ok": True, "station": 1, "fc": 4, "reg": 0x30, "values": [0]})
+    assert rail.pump(10 + POLL_RETRY_MS) == []
+    third = rail.pump(10 + POLL_RETRY_MS * 2)
+    assert third[0]["op"] == "read_arrived"
+    rail.feed({"evt": "reg_read", "ok": True, "station": 1, "fc": 4, "reg": 0x30, "values": [1]})
+    rail.pump(10 + POLL_RETRY_MS * 2)
+    assert rail.state == "done"
+
+    counts = theta_to_counts(10, 1000, 4096)
+    servo = _start("gscr 1\nMOVE G1 servo=10\nWAIT_IDLE G1\n")
+    assert servo.pump(0)[0]["op"] == "angle"
+    assert servo.pump(10)[0]["op"] == "read"
+    servo.feed({"evt": "reg_read", "ok": True, "station": 11, "reg": 257, "values": [counts + 100]})
+    assert servo.pump(10) == []
+    assert servo.pump(10 + POLL_RETRY_MS)[0]["reg"] == 257
+    servo.feed({"evt": "reg_read", "ok": True, "station": 11, "reg": 257, "values": [counts + 100]})
+    assert servo.pump(10 + POLL_RETRY_MS) == []
+    assert servo.pump(10 + POLL_RETRY_MS * 2)[0]["op"] == "read"
+    servo.feed({"evt": "reg_read", "ok": True, "station": 11, "reg": 257, "values": [counts + 5]})
+    servo.pump(10 + POLL_RETRY_MS * 2)
+    assert servo.state == "done"
+
+
+def test_servo_reg_read_accepts_deadband_without_position_field():
+    counts = theta_to_counts(10, 1000, 4096)
+    player = _start("gscr 1\nMOVE G1 servo=10\nWAIT_IDLE G1\n")
+    player.pump(0)
+    player.pump(10)
+    player.feed(
+        {
+            "evt": "reg_read",
+            "ok": True,
+            "station": 11,
+            "reg": 257,
+            "values": [counts + 5],
+            "hex": "0B03020000",
+        }
+    )
+    player.pump(20)
+    assert player.state == "done"
+
+    settling = _start("gscr 1\nMOVE G1 servo=10\nWAIT_IDLE G1\n")
+    settling.pump(0)
+    settling.pump(10)
+    settling.feed({"evt": "reg_read", "ok": True, "station": 11, "reg": 257, "values": [counts + 20]})
+    assert settling.state == "running"
+    assert settling.pump(10) == []
+    assert settling.pump(10 + POLL_RETRY_MS)[0]["op"] == "read"
+    settling.feed({"evt": "reg_read", "ok": True, "gimbal": 1, "station": 11, "reg": 257, "values": [counts + 20]})
+    assert settling.state == "running"
+    assert settling.pump(10 + POLL_RETRY_MS) == []
+    assert settling.pump(SERVO_SETTLE_AFTER_MS)[0]["op"] == "read"
+    settling.feed({"evt": "reg_read", "ok": True, "station": 11, "reg": 257, "values": [counts + 20]})
+    settling.pump(SERVO_SETTLE_AFTER_MS)
+    assert settling.state == "done"
+
+
+def test_rail_move_ack_does_not_finish_wait_idle():
+    player = _start("gscr 1\nMOVE G1 rail=30\nWAIT_IDLE G1\n")
+    player.pump(0)
+    player.pump(10)
+    player.feed({"evt": "rail_move", "ok": True, "gimbal": 1, "station": 1, "direction": "away"})
+    assert player.state == "running"
+    assert player._inflight is not None
+    assert player.pump(10 + POLL_RETRY_MS) == []
+    player.feed({"evt": "reg_read", "ok": True, "station": 1, "fc": 4, "reg": 0x30, "values": [0]})
+    assert player.state == "running"
+    assert player.pump(10 + POLL_RETRY_MS) == []
+    resent = player.pump(10 + POLL_RETRY_MS * 2)
+    assert resent[0]["op"] == "read_arrived"
+    player.feed({"evt": "reg_read", "ok": True, "station": 1, "reg": 0x30, "values": [1]})
+    player.pump(10 + POLL_RETRY_MS * 2)
+    assert player.state == "done"
+
+
+def test_default_wait_covers_long_travel_and_homing():
+    travel = _start("gscr 1\nMOVE G1 rail=2000\nWAIT_IDLE G1\n", mm_per_s=50)
+    travel.pump(0)
+    travel.pump(0)
+    assert travel.pump(10_000)[0]["op"] == "read_arrived"
+    assert travel.state == "running"
+    assert "超时" not in travel.message
+    assert travel._idle_deadline == IDLE_FLOOR_MS
+    travel.pump(IDLE_FLOOR_MS)
+    assert travel.state == "aborted"
+    assert "超时" in travel.message
+
+    home = _start("gscr 1\nHOME G1\nWAIT_IDLE G1\n", rail_homed=False)
+    home.pump(0)
+    home.pump(0)
+    assert home.state == "running"
+    home.pump(10_000)
+    assert home.state == "running"
+    assert home._idle_deadline == HOME_IDLE_FLOOR_MS
+    home.pump(HOME_IDLE_FLOOR_MS - 1)
+    assert home.state == "running"
+    home.pump(HOME_IDLE_FLOOR_MS)
+    assert home.state == "aborted"
+
+    lost = _start("gscr 1\nMOVE G1 rail=10\nWAIT_IDLE G1 timeout=5000\n")
+    lost.pump(0)
+    lost.pump(10)
+    assert lost.pump(10 + INFLIGHT_RETRY_MS - 1) == []
+    resent = lost.pump(10 + INFLIGHT_RETRY_MS)
+    assert resent[0]["op"] == "read_arrived"
+    assert lost.state == "running"
 
 
 def test_reject_does_not_skip_the_line():

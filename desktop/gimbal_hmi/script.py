@@ -10,8 +10,15 @@ from datetime import datetime, timezone
 from gimbal_hmi.geometry import theta_to_counts
 from gimbal_hmi.rail import bus_rpm, plan_homing_speed, rpm_from_mm_s
 
-# 主站放弃等待的上限，不是手册里的到位时间。
-HOST_IDLE_TIMEOUT_MS = 10_000
+# 没写 timeout= 时的等待下限。长行程按距离和速度再加余量；HOME 单独至少 120 s。
+IDLE_FLOOR_MS = 60_000
+HOME_IDLE_FLOOR_MS = 120_000
+POLL_RETRY_MS = 180
+INFLIGHT_RETRY_MS = 1_500
+SERVO_DEADBAND_COUNTS = 15
+SERVO_SETTLE_COUNTS = 3
+SERVO_SETTLE_ERROR_COUNTS = 30
+SERVO_SETTLE_AFTER_MS = 400
 RAIL_MIN_MM = 0.0
 RAIL_MAX_MM = 2000.0
 SERVO_MIN_DEG = 0.0
@@ -436,6 +443,9 @@ class Pending:
     gimbal: int
     kind: str
     expected_counts: int | None = None
+    issued_ms: int = 0
+    travel_mm: float | None = None
+    samples: list[int] = field(default_factory=list)
 
 
 class Player:
@@ -455,6 +465,10 @@ class Player:
         self._idle_deadline: int | None = None
         self._holding = False
         self._inflight: Pending | None = None
+        self._inflight_since: int | None = None
+        self._poll_ready_at: int | None = None
+        self._defer_poll = False
+        self._now = 0
         self._touched: set[int] = set()
 
     def begin(
@@ -473,6 +487,10 @@ class Player:
         self._index = 0
         self._pending.clear()
         self._inflight = None
+        self._inflight_since = None
+        self._poll_ready_at = None
+        self._defer_poll = False
+        self._now = 0
         self._holding = False
         self._wait_until = None
         self._idle_deadline = None
@@ -504,7 +522,7 @@ class Player:
         if self.state in {"running", "paused"}:
             self.state = "aborted"
             self._pending.clear()
-            self._inflight = None
+            self._clear_poll()
             self._holding = False
             self.message = "急停，脚本已中止"
 
@@ -521,7 +539,7 @@ class Player:
             commands.extend(self._stop_commands(index))
         self.state = "aborted"
         self._pending.clear()
-        self._inflight = None
+        self._clear_poll()
         self._holding = False
         self.message = "中止。停在当前行，不再继续后面的指令"
         return commands
@@ -532,38 +550,23 @@ class Player:
         if event.get("evt") == "err" or event.get("ok") is False:
             self.state = "aborted"
             self._pending.clear()
-            self._inflight = None
+            self._clear_poll()
             self.message = str(event.get("msg") or event.get("code") or "指令被拒绝")
             return
-        if self._inflight is None:
+        if self._inflight is None or not self._is_poll_reply(event, self._inflight):
             return
         pending = self._inflight
-        if event.get("gimbal") not in (None, pending.gimbal + 1):
-            return
-        done = False
-        if pending.kind == "home" and event.get("home_status") == 2:
-            done = True
-        if pending.kind == "home" and event.get("evt") == "homed" and event.get("ok") is True:
-            done = True
-        if pending.kind == "rail" and event.get("arrived") == 1:
-            done = True
-        if pending.kind == "rail" and event.get("evt") == "rail_move" and event.get("ok") is True:
-            done = True
-        position = event.get("position")
-        if pending.kind == "servo" and position is not None and int(position) == pending.expected_counts:
-            done = True
-        hex_text = event.get("hex")
-        if isinstance(hex_text, str):
-            status = _status_byte(hex_text)
-            if status == 1 and pending.kind == "rail":
-                done = True
-            if status == 2 and pending.kind == "home":
-                done = True
-        if done:
+        if self._reply_done(event, pending):
             self._pending = [item for item in self._pending if item is not pending]
             self._inflight = None
+            self._inflight_since = None
+            return
+        self._inflight = None
+        self._inflight_since = None
+        self._defer_poll = True
 
     def pump(self, now_ms: int, _depth: int = 0) -> list[dict]:
+        self._now = now_ms
         if self.state != "running" or self._script is None or _depth > 32:
             return []
         if self._wait_until is not None:
@@ -575,7 +578,7 @@ class Player:
         if self._index >= len(self._script.instructions):
             if self._pending:
                 self._holding = True
-                self._idle_deadline = now_ms + HOST_IDLE_TIMEOUT_MS
+                self._idle_deadline = now_ms + self._default_idle_timeout()
                 self.message = "这一轮还有运动未到位"
                 return self._poll_pending(now_ms, _depth)
             self._loops_left -= 1
@@ -600,7 +603,8 @@ class Player:
             if instr.kind == "WAIT_IDLE":
                 self._pending = [item for item in self._pending if item.gimbal in instr.gimbals]
             self._holding = True
-            self._idle_deadline = now_ms + int(instr.timeout_ms or HOST_IDLE_TIMEOUT_MS)
+            timeout = self._default_idle_timeout() if instr.timeout_ms is None else int(instr.timeout_ms)
+            self._idle_deadline = now_ms + timeout
             self.message = f"第 {instr.line} 行：等待到位"
             return self._poll_pending(now_ms, _depth)
         commands = self._motion(instr)
@@ -612,16 +616,27 @@ class Player:
             self.state = "aborted"
             self.message = "等待到位超时，脚本停在当前行"
             self._pending.clear()
-            self._inflight = None
+            self._clear_poll()
             self._holding = False
             return []
-        if self._inflight is not None:
+        if self._defer_poll:
+            self._poll_ready_at = now_ms + POLL_RETRY_MS
+            self._defer_poll = False
+        if self._poll_ready_at is not None and now_ms < self._poll_ready_at:
             return []
+        self._poll_ready_at = None
+        if self._inflight is not None:
+            if self._inflight_since is not None and now_ms - self._inflight_since >= INFLIGHT_RETRY_MS:
+                self._inflight = None
+                self._inflight_since = None
+            else:
+                return []
         if not self._pending:
             self._holding = False
             self._idle_deadline = None
             return self.pump(now_ms, _depth + 1)
         self._inflight = self._pending[0]
+        self._inflight_since = now_ms
         return [self._poll_command(self._inflight)]
 
     def _motion(self, instr: Instr) -> list[dict]:
@@ -645,7 +660,7 @@ class Player:
                         "speed_rpm": 0 if planned is None else planned["speed_rpm"],
                     }
                 )
-                self._pending.append(Pending(index, "home"))
+                self._pending.append(Pending(index, "home", issued_ms=self._now))
                 facts.rail_homed = True
             elif instr.kind == "STOP":
                 commands.extend(self._stop_commands(index))
@@ -663,7 +678,10 @@ class Player:
                             "mm": instr.rail,
                         }
                     )
-                    self._pending.append(Pending(index, "rail"))
+                    previous = 0.0 if facts.last_rail_mm is None else float(facts.last_rail_mm)
+                    self._pending.append(
+                        Pending(index, "rail", issued_ms=self._now, travel_mm=abs(float(instr.rail) - previous))
+                    )
                     facts.last_rail_mm = instr.rail
                 if instr.servo is not None:
                     counts = theta_to_counts(
@@ -680,7 +698,9 @@ class Player:
                             "theta_deg": instr.servo,
                         }
                     )
-                    self._pending.append(Pending(index, "servo", expected_counts=counts))
+                    self._pending.append(
+                        Pending(index, "servo", expected_counts=counts, issued_ms=self._now)
+                    )
                     facts.last_servo_deg = instr.servo
         return commands
 
@@ -692,12 +712,132 @@ class Player:
         reg = self._facts[pending.gimbal].position_reg
         return {"cmd": "servo", "gimbal": pending.gimbal + 1, "op": "read", "reg": reg, "count": 1}
 
+    def _clear_poll(self) -> None:
+        self._inflight = None
+        self._inflight_since = None
+        self._poll_ready_at = None
+        self._defer_poll = False
+
+    def _default_idle_timeout(self) -> int:
+        timeout = IDLE_FLOOR_MS
+        for item in self._pending:
+            if item.kind == "home":
+                timeout = max(timeout, HOME_IDLE_FLOOR_MS)
+                continue
+            if item.kind != "rail" or item.travel_mm is None:
+                continue
+            facts = self._facts[item.gimbal]
+            speed = self._script.rail_speed if self._script and self._script.rail_speed is not None else facts.mm_per_s
+            if speed is None or speed <= 0:
+                continue
+            estimate = int(math.ceil(float(item.travel_mm) / float(speed) * 1000.0)) + 20_000
+            timeout = max(timeout, estimate)
+        return timeout
+
+    def _is_poll_reply(self, event: dict, pending: Pending) -> bool:
+        expected = pending.gimbal + 1
+        gimbal = event.get("gimbal")
+        station = event.get("station")
+        if gimbal is None and station is None:
+            return False
+        try:
+            if gimbal is not None and int(gimbal) != expected:
+                return False
+            if station is not None:
+                station_i = int(station)
+                if pending.kind == "servo" and station_i != expected + 10:
+                    return False
+                if pending.kind != "servo" and station_i != expected:
+                    return False
+        except (TypeError, ValueError):
+            return False
+        reg = _event_reg(event)
+        if pending.kind == "home":
+            if "home_status" in event or event.get("evt") == "homed":
+                return True
+            if event.get("evt") == "reg_read" and reg == 0x96:
+                return True
+            return isinstance(event.get("hex"), str) and _status_byte(event["hex"]) is not None
+        if pending.kind == "rail":
+            if "arrived" in event:
+                return True
+            if event.get("evt") == "rail_move":
+                return False
+            if event.get("evt") == "reg_read" and reg == 0x30:
+                return True
+            return isinstance(event.get("hex"), str) and _status_byte(event["hex"]) is not None
+        position_reg = self._facts[pending.gimbal].position_reg
+        if event.get("position") is not None:
+            return True
+        return event.get("evt") == "reg_read" and position_reg is not None and reg == int(position_reg)
+
+    def _reply_done(self, event: dict, pending: Pending) -> bool:
+        if pending.kind == "home":
+            if event.get("home_status") == 2:
+                return True
+            if event.get("evt") == "homed" and event.get("ok") is True:
+                return True
+            value = _first_value(event)
+            if _event_reg(event) == 0x96 and value is not None and (value & 0xFF) == 2:
+                return True
+            return _status_byte(event.get("hex") or "") == 2
+        if pending.kind == "rail":
+            if event.get("evt") == "rail_move":
+                return False
+            if event.get("arrived") == 1:
+                return True
+            value = _first_value(event)
+            if _event_reg(event) == 0x30 and value is not None and (value & 0xFF) == 1:
+                return True
+            return _status_byte(event.get("hex") or "") == 1
+        actual = _servo_counts(event, self._facts[pending.gimbal].position_reg)
+        if actual is None or pending.expected_counts is None:
+            return False
+        pending.samples.append(actual)
+        del pending.samples[:-3]
+        if abs(actual - pending.expected_counts) <= SERVO_DEADBAND_COUNTS:
+            return True
+        if len(pending.samples) < 2:
+            return False
+        recent = pending.samples[-2:]
+        stable = max(recent) - min(recent) <= SERVO_SETTLE_COUNTS
+        age = self._now - pending.issued_ms
+        return stable and age >= SERVO_SETTLE_AFTER_MS and abs(actual - pending.expected_counts) <= SERVO_SETTLE_ERROR_COUNTS
+
     def _stop_commands(self, index: int) -> list[dict]:
         commands = [{"cmd": "stepper", "gimbal": index + 1, "op": "stop"}]
         reg = self._facts[index].torque_reg
         if reg is not None:
             commands.append({"cmd": "servo", "gimbal": index + 1, "op": "torque", "reg": reg, "value": 0})
         return commands
+
+
+def _event_reg(event: dict) -> int | None:
+    try:
+        return int(event["reg"])
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+def _first_value(event: dict) -> int | None:
+    values = event.get("values") or []
+    if not values:
+        return None
+    try:
+        return int(values[0])
+    except (TypeError, ValueError):
+        return None
+
+
+def _servo_counts(event: dict, position_reg: int | None) -> int | None:
+    if event.get("position") is not None:
+        try:
+            return int(event["position"])
+        except (TypeError, ValueError):
+            return None
+    if event.get("evt") != "reg_read" or position_reg is None or _event_reg(event) != int(position_reg):
+        return None
+    return _first_value(event)
 
 
 def _status_byte(hex_text: str) -> int | None:
