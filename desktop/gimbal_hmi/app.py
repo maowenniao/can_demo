@@ -14,6 +14,7 @@ import ttkbootstrap as ttk
 from ttkbootstrap.constants import BOTH, END, LEFT, RIGHT, X
 from ttkbootstrap.widgets.scrolled import ScrolledText
 
+from gimbal_hmi.bus_quality import LEVEL_COLORS, BusQuality, expects_bus_reply
 from gimbal_hmi.calibration_read import (
     notes_text,
     read_block_reason,
@@ -1234,6 +1235,7 @@ class GimbalApp(ttk.Window):
         ui_family, mono_family = apply_ui_fonts(self)
         self.font = (ui_family, 10)
         self.mono_font = (mono_family, 10)
+        self.bus_quality = BusQuality()
         self.config_data = load_config()
         self.config = self.config_data
         self.link = None
@@ -1338,6 +1340,19 @@ class GimbalApp(ttk.Window):
         for station in SERVO_STATIONS:
             self.station_labels[station] = self._station_chip(row, station, SERVO_BG, SERVO_FG)
         ttk.Button(row, text="刷新设备", command=self.refresh_devices, bootstyle="secondary").pack(side=LEFT, padx=(12, 0))
+        badge = tk.Frame(row, bg="#1b2430", padx=8, pady=2)
+        badge.pack(side=LEFT, padx=(12, 0))
+        self.bus_lamp = tk.Canvas(badge, width=18, height=18, highlightthickness=0, bg="#1b2430")
+        self.bus_lamp.pack(side=LEFT)
+        self.bus_lamp_id = self.bus_lamp.create_oval(2, 2, 16, 16, fill=LEVEL_COLORS["gray"], outline="")
+        self.bus_quality_var = tk.StringVar(value=self.bus_quality.text())
+        tk.Label(
+            badge,
+            textvariable=self.bus_quality_var,
+            bg="#1b2430",
+            fg="#e7eef8",
+            font=(self.font[0], 11),
+        ).pack(side=LEFT, padx=(6, 0))
         self.device_hint = tk.StringVar(value="未扫描。连接后会列出站号；同一台的步进和舵机要一起接入。")
         ttk.Label(box, textvariable=self.device_hint, wraplength=1500).pack(anchor="w", pady=(6, 0))
         self.sim_row = ttk.Frame(box)
@@ -1726,6 +1741,7 @@ class GimbalApp(ttk.Window):
         widget = getattr(self.log, "text", self.log)
         widget.insert(END, text + "\n")
         widget.see(END)
+        self._observe_bus(text)
         self._observe_devices(text)
         self._observe_reg_read(text)
         self._observe_motion(text)
@@ -1760,6 +1776,26 @@ class GimbalApp(ttk.Window):
             self._write_log(text)
         else:
             self.after(0, lambda value=text: self._write_log(value))
+
+    def _observe_bus(self, text: str) -> None:
+        raw = text.strip()
+        if raw.startswith(">> ") or not raw.startswith("{"):
+            return
+        try:
+            event = json.loads(raw)
+        except json.JSONDecodeError:
+            return
+        if not isinstance(event, dict):
+            return
+        self.bus_quality.observe(event, now_ms=self._now_ms())
+        self._refresh_bus_quality()
+
+    def _refresh_bus_quality(self) -> None:
+        if not hasattr(self, "bus_quality_var"):
+            return
+        self.bus_quality_var.set(self.bus_quality.text())
+        if hasattr(self, "bus_lamp"):
+            self.bus_lamp.itemconfigure(self.bus_lamp_id, fill=LEVEL_COLORS[self.bus_quality.level])
 
     def _observe_motion(self, text: str) -> None:
         raw = text.strip()
@@ -1943,6 +1979,8 @@ class GimbalApp(ttk.Window):
         )
         self.device_hint.set(message)
         self._write_log(message)
+        self.bus_quality.record_failure("timeout", now_ms=self._now_ms())
+        self._refresh_bus_quality()
 
     def send(self, payload: dict) -> None:
         gimbal = payload.get("gimbal")
@@ -1965,6 +2003,8 @@ class GimbalApp(ttk.Window):
             if isinstance(gimbal, int) and 1 <= gimbal <= 4:
                 self.cards[gimbal - 1].status.set("未连接，角度或脉冲没有发到控制器。")
             return
+        if expects_bus_reply(payload):
+            self.bus_quality.note_outbound(self._now_ms())
         try:
             self.link.send(payload)
         except Exception as exc:  # noqa: BLE001 - show the port error on the console
@@ -2030,6 +2070,8 @@ class GimbalApp(ttk.Window):
             return
         self.link = link
         self.sim = False
+        self.bus_quality.connect()
+        self._refresh_bus_quality()
         self.sim_row.pack_forget()
         self.conn_var.set(f"已连接 {port}")
         self.send({"cmd": "ping"})
@@ -2039,6 +2081,8 @@ class GimbalApp(ttk.Window):
         self.disconnect()
         self.link = SimLink(self.on_line)
         self.sim = True
+        self.bus_quality.connect()
+        self._refresh_bus_quality()
         self.sim_row.pack(fill=X, pady=(6, 0))
         self.conn_var.set("仿真连接。组帧会写进日志，总线上没有设备。")
         self.send({"cmd": "ping"})
@@ -2051,6 +2095,9 @@ class GimbalApp(ttk.Window):
             self.link.close()
         self.link = None
         self.sim = False
+        if hasattr(self, "bus_quality"):
+            self.bus_quality.disconnect()
+            self._refresh_bus_quality()
         self._fw_seen = False
         self._fw_reported = False
         self.device_fw_version = ""
