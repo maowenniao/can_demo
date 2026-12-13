@@ -510,7 +510,7 @@ class FirmwareUpdateDialog(ttk.Toplevel):
             font=(self.app.font[0], 11, "bold"),
         ).pack(fill=X)
         ttk.Label(frame, textvariable=self.summary, wraplength=520, justify="left").pack(anchor="w")
-        self.log = ScrolledText(frame, height=12, width=72, auto_hide=True)
+        self.log = ScrolledText(frame, height=12, width=72, autohide=True)
         self.log.pack(fill=BOTH, expand=True, pady=(10, 0))
         mono = getattr(self.app, "mono_font", None)
         if mono is not None:

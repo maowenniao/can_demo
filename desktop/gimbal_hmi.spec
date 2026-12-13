@@ -3,6 +3,8 @@
 
 from PyInstaller.utils.hooks import collect_data_files, collect_submodules
 
+# ttkbootstrap 必须是 1.x。2.x 的 localization 在 Windows 上会调用未加载的 msgcat。
+# collect_data_files 会带上 1.x 的主题等数据文件；Python 子模块由 collect_submodules 收集。
 datas = []
 hidden = ["gimbal_hmi._build_info"]
 for package in ("ttkbootstrap", "serial", "certifi", "esptool"):

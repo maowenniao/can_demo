@@ -69,6 +69,29 @@ def choose_mono_font(families: set[str] | None, ui_family: str) -> str:
     return choose_family(families, MONO_FONT_CANDIDATES) or ui_family
 
 
+def ensure_tcl_msgcat() -> None:
+    """ttkbootstrap 1.20 起会写 Tcl msgcat。Windows 的 Tcl 默认没加载这个包。"""
+    try:
+        from ttkbootstrap.localization.msgcat import MessageCatalog
+    except ImportError:
+        return
+    if getattr(MessageCatalog, "_gimbal_msgcat_ready", False):
+        return
+    original = MessageCatalog.set_many
+
+    def set_many(locale: str, *args: str):
+        root = tk._default_root
+        if root is not None:
+            try:
+                root.tk.eval("package require msgcat")
+            except tk.TclError:
+                pass
+        return original(locale, *args)
+
+    MessageCatalog.set_many = staticmethod(set_many)
+    MessageCatalog._gimbal_msgcat_ready = True
+
+
 def apply_ui_fonts(root: tk.Misc) -> tuple[str, str]:
     """把命名字体和 ttk 样式切到选中的界面字体。返回 (界面字体, 等宽字体)。"""
     families = font_families(root)

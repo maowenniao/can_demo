@@ -3,6 +3,7 @@ $ErrorActionPreference = "Stop"
 Set-Location $PSScriptRoot
 
 python -m pip install -r requirements.txt pyinstaller
+python -c "import importlib.metadata as m; v=m.version('ttkbootstrap'); assert v.split('.')[0]=='1', v"
 $env:PYTHONPATH = "."
 python -m pytest -q
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

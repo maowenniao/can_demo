@@ -1,3 +1,5 @@
+from pathlib import Path
+
 from gimbal_hmi.theme import choose_mono_font, choose_ui_font
 
 
@@ -21,6 +23,11 @@ def test_linux_falls_through_cjk_sans_then_default():
     assert choose_ui_font({"DejaVu Sans", "WenQuanYi Micro Hei"}) == "WenQuanYi Micro Hei"
     assert choose_ui_font({"SimSun", "Arial"}) == "TkDefaultFont"
     assert choose_ui_font(set()) == "TkDefaultFont"
+
+
+def test_requirements_keep_ttkbootstrap_on_v1():
+    text = Path("requirements.txt").read_text(encoding="utf-8")
+    assert "ttkbootstrap>=1.10,<2" in text
 
 
 def test_mono_prefers_consolas_then_cascadia_then_ui_font():

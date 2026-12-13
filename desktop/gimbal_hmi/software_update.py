@@ -287,7 +287,7 @@ class SoftwareUpdateDialog(ttk.Toplevel):
         ttk.Label(frame, textvariable=self.summary, wraplength=520, justify="left").pack(anchor="w")
         self.bar = ttk.Progressbar(frame, maximum=100, variable=self.progress)
         self.bar.pack(fill=X, pady=(8, 0))
-        self.log = ScrolledText(frame, height=8, width=72, auto_hide=True)
+        self.log = ScrolledText(frame, height=8, width=72, autohide=True)
         self.log.pack(fill=BOTH, expand=True, pady=(8, 0))
         row = ttk.Frame(frame)
         row.pack(fill=X, pady=(12, 0))

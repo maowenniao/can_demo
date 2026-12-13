@@ -23,7 +23,9 @@ jobs:
 
       - name: Install
         working-directory: desktop
-        run: python -m pip install -r requirements.txt pyinstaller
+        run: |
+          python -m pip install -r requirements.txt pyinstaller
+          python -c "import ttkbootstrap, importlib.metadata as m; v=m.version('ttkbootstrap'); assert v.split('.')[0]=='1', v"
 
       - name: Test
         working-directory: desktop
@@ -70,8 +72,11 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         shell: pwsh
         run: |
-          gh release view desktop-latest 2>$null
+          $PSNativeCommandUseErrorActionPreference = $false
+          gh release view desktop-latest
           if ($LASTEXITCODE -ne 0) {
             gh release create desktop-latest --title "GimbalHMI Windows 可执行程序 (最新)" --notes "从本页下载最新的 GimbalHMI.exe。每次构建都会更新这个固定标签。校验值见 desktop-version.json 和 SHA256.txt。"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
           gh release upload desktop-latest dist/GimbalHMI.exe dist/desktop-version.json dist/SHA256.txt --clobber
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

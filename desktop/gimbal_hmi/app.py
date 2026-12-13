@@ -54,7 +54,7 @@ from gimbal_hmi.rail import (
     plan_rail_move,
 )
 from gimbal_hmi.script import GimbalFacts, Player, Recorder, ScriptError, format_number, parse_script
-from gimbal_hmi.theme import apply_ui_fonts
+from gimbal_hmi.theme import apply_ui_fonts, ensure_tcl_msgcat
 
 NAMES = ("G1", "G2", "G3", "G4")
 STEPPER_BG = "#1d4e89"
@@ -1375,7 +1375,8 @@ class CalibrationDialog(ttk.Toplevel):
 
 class GimbalApp(ttk.Window):
     def __init__(self) -> None:
-        super().__init__(title="四台双轴云台", themename="bootstrap-dark")
+        ensure_tcl_msgcat()
+        super().__init__(title="四台双轴云台", themename="darkly")
         self.geometry("1680x1760")
         self.minsize(1280, 1100)
         ui_family, mono_family = apply_ui_fonts(self)
@@ -1439,7 +1440,7 @@ class GimbalApp(ttk.Window):
         self.log_frame = ttk.Labelframe(self, text=" JSON Lines ", padding=8)
         self.log_frame.pack(side="bottom", fill=X, padx=12, pady=(0, 10))
         log_frame = self.log_frame
-        self.log = ScrolledText(log_frame, height=6, auto_hide=True)
+        self.log = ScrolledText(log_frame, height=6, autohide=True)
         self.log.pack(fill=X)
         getattr(self.log, "text", self.log).configure(font=self.mono_font)
         self._write_log(
