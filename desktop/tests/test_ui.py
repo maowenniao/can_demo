@@ -259,6 +259,8 @@ def test_distance_refuses_counts_past_one_turn():
         log = app.log.text.get("1.0", "end")
         assert '"op": "abs_mm"' in log or '"op":"abs_mm"' in log
         assert '"direction": "away"' in log or '"direction":"away"' in log
+        assert card.position_var.get() == "当前位置: 0.0 mm"
+        card._complete_pending_arrival(card._arrive_token)
         assert card.position_var.get() == "当前位置: 30.0 mm"
         assert "离开零点" in card.status.get()
         assert "请先解锁" not in card.status.get()

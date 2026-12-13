@@ -38,7 +38,7 @@ def test_limit_lamps_follow_connection_and_known_position():
         assert _lamp(card, "right") == "standby"
 
         card.apply_rail_move({"evt": "rail_move", "ok": True, "mm": 1000, "direction": "away"})
-        assert card.position_var.get() == "当前位置: 1000.0 mm"
+        assert card.position_var.get() == "当前位置: 0.0 mm"
         assert _lamp(card, "left") == "standby"
         assert _lamp(card, "right") == "standby"
 
@@ -68,6 +68,144 @@ def test_limit_lamps_follow_connection_and_known_position():
         assert card.rail_homed
         assert _lamp(card, "left") == "inactive"
         assert _lamp(card, "right") == "inactive"
+    finally:
+        app.destroy()
+
+
+def _home_at_zero(app: GimbalApp):
+    app.connect_sim()
+    card = app.cards[0]
+    card.mm_s_var.set("100")
+    card.apply_homed({"evt": "homed", "ok": True, "pos_counts": 0, "gimbal": 1})
+    assert _lamp(card, "left") == "active"
+    return card
+
+
+def test_leaving_left_limit_turns_the_lamp_off_immediately():
+    app = GimbalApp()
+    try:
+        card = _home_at_zero(app)
+        card.apply_rail_move(
+            {
+                "evt": "rail_move",
+                "ok": True,
+                "gimbal": 1,
+                "mm": 500,
+                "current_counts": 0,
+                "target_counts": 500,
+                "delta_counts": 500,
+                "direction": "away",
+            }
+        )
+        assert card.position_var.get() == "当前位置: 0.0 mm"
+        assert _lamp(card, "left") == "standby"
+        assert _lamp(card, "right") == "standby"
+        assert card.pending_target_mm == 500
+    finally:
+        app.destroy()
+
+
+def test_arrived_flag_moves_the_lamp_to_the_target_end():
+    app = GimbalApp()
+    try:
+        card = _home_at_zero(app)
+        card.apply_rail_move({"evt": "rail_move", "ok": True, "gimbal": 1, "mm": 2000, "delta_counts": 2000})
+        assert _lamp(card, "right") == "standby"
+        app._write_log(
+            json.dumps(
+                {"evt": "reg_read", "ok": True, "gimbal": 1, "station": 1, "fc": 4, "reg": 48, "values": [1]}
+            )
+        )
+        assert card.position_var.get() == "当前位置: 2000.0 mm"
+        assert _lamp(card, "left") == "standby"
+        assert _lamp(card, "right") == "active"
+        assert card.pending_target_mm is None
+    finally:
+        app.destroy()
+
+
+def test_estimated_arrival_lights_the_target_limit_without_a_poll():
+    app = GimbalApp()
+    try:
+        card = _home_at_zero(app)
+        card.apply_rail_move({"evt": "rail_move", "ok": True, "gimbal": 1, "mm": 2000, "delta_counts": 2000})
+        assert _lamp(card, "right") == "standby"
+        card._complete_pending_arrival(card._arrive_token)
+        assert card.position_var.get() == "当前位置: 2000.0 mm"
+        assert _lamp(card, "right") == "active"
+    finally:
+        app.destroy()
+
+
+def test_stop_estop_and_disconnect_cancel_the_estimated_arrival():
+    app = GimbalApp()
+    try:
+        card = _home_at_zero(app)
+        card.apply_rail_move({"evt": "rail_move", "ok": True, "gimbal": 1, "mm": 2000, "delta_counts": 2000})
+        token = card._arrive_token
+        card.send_stop()
+        card._complete_pending_arrival(token)
+        assert card.position_var.get() == "当前位置: 0.0 mm"
+        assert _lamp(card, "right") == "standby"
+
+        card.apply_rail_move({"evt": "rail_move", "ok": True, "gimbal": 1, "mm": 2000, "delta_counts": 2000})
+        token = card._arrive_token
+        app.estop()
+        card._complete_pending_arrival(token)
+        assert card.position_var.get() == "当前位置: 0.0 mm"
+        assert _lamp(card, "right") != "active"
+
+        card.apply_rail_move({"evt": "rail_move", "ok": True, "gimbal": 1, "mm": 2000, "delta_counts": 2000})
+        token = card._arrive_token
+        app.disconnect()
+        card._complete_pending_arrival(token)
+        assert card.pending_target_mm is None
+        assert _lamp(card, "right") == "inactive"
+        assert _lamp(card, "left") == "inactive"
+    finally:
+        app.destroy()
+
+
+def test_live_position_read_overrides_the_estimate():
+    app = GimbalApp()
+    try:
+        card = _home_at_zero(app)
+        card.apply_rail_move({"evt": "rail_move", "ok": True, "gimbal": 1, "mm": 2000, "delta_counts": 2000})
+        token = card._arrive_token
+        per_mm = float(card.cal.counts_per_mm)
+        counts = int(round(500 * per_mm))
+        app._write_log(
+            json.dumps(
+                {
+                    "evt": "reg_read",
+                    "ok": True,
+                    "gimbal": 1,
+                    "station": 1,
+                    "fc": 4,
+                    "reg": 0x2A,
+                    "values": [(counts >> 16) & 0xFFFF, counts & 0xFFFF],
+                }
+            )
+        )
+        assert abs(card.last_rail_mm - 500) < 0.05
+        assert _lamp(card, "right") == "standby"
+        card._complete_pending_arrival(token)
+        assert abs(card.last_rail_mm - 500) < 0.05
+        assert _lamp(card, "right") == "standby"
+    finally:
+        app.destroy()
+
+
+def test_home_limit_turns_off_a_lit_right_lamp():
+    app = GimbalApp()
+    try:
+        card = _home_at_zero(app)
+        card.note_rail_position(2000)
+        assert _lamp(card, "right") == "active"
+        card.home_limit(2)
+        assert card.position_var.get() == "当前位置: 2000.0 mm"
+        assert _lamp(card, "right") == "standby"
+        assert card.pending_target_mm is None
     finally:
         app.destroy()
 

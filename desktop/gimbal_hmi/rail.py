@@ -20,6 +20,8 @@ HOMING_MAX_MM_S = 50.0
 # PD57S1 协议没有 DIR/EN 限位电平寄存器。灯只按回零结果和已知位置推算。
 LEFT_LIMIT_MM = 1.0
 RIGHT_LIMIT_MM = 1999.0
+ARRIVAL_MARGIN_MS = 250
+DEFAULT_RAIL_MM_S = 100.0
 
 
 def rail_mm_per_motor_rev(
@@ -222,3 +224,12 @@ def inferred_limit_lamps(*, connected: bool, homed: bool, position_mm: float | N
     if position_mm is not None and position_mm >= RIGHT_LIMIT_MM:
         return ("standby", "active")
     return ("standby", "standby")
+
+
+def arrival_delay_ms(*, distance_mm: float, mm_per_s: float | None) -> int:
+    """按行程和速度估算到位时间，并加上加减速余量。速度未知时按 100 mm/s。"""
+    speed = DEFAULT_RAIL_MM_S
+    if mm_per_s is not None and math.isfinite(mm_per_s) and mm_per_s > 0:
+        speed = mm_per_s
+    travel_ms = abs(distance_mm) / speed * 1000.0
+    return int(math.ceil(travel_ms)) + ARRIVAL_MARGIN_MS
