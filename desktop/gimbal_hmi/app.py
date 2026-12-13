@@ -31,7 +31,14 @@ from gimbal_hmi.config_store import (
     save_config,
 )
 from gimbal_hmi.firmware_update import FirmwareUpdateDialog
-from gimbal_hmi.geometry import gap_mm_from_theta, plan_servo_return_zero, servo_target_message, theta_deg_from_gap, theta_to_counts
+from gimbal_hmi.geometry import (
+    gap_mm_from_theta,
+    parse_servo_speed,
+    plan_servo_return_zero,
+    servo_target_message,
+    theta_deg_from_gap,
+    theta_to_counts,
+)
 from gimbal_hmi.link import SerialLink, SimLink, list_serial_ports
 from gimbal_hmi.presence import SERVO_STATIONS, STEPPER_STATIONS, command_block_reason
 from gimbal_hmi.rail import (
@@ -45,7 +52,7 @@ from gimbal_hmi.script import GimbalFacts, Player, Recorder, ScriptError, format
 
 NAMES = ("G1", "G2", "G3", "G4")
 STEPPER_BG = "#1d4e89"
-SERVO_MEMORY_KEYS = ("target_reg", "torque_reg", "position_reg", "lock_reg", "fault_reset_reg")
+SERVO_MEMORY_KEYS = ("target_reg", "torque_reg", "speed_reg", "position_reg", "lock_reg", "fault_reset_reg")
 LIMIT_LAMP_COLORS = {"inactive": "#6b7280", "standby": "#166534", "active": "#ea580c"}
 LIMIT_NOTE = "按回零/位置推算（PD57S1 协议无硬件限位电平寄存器）"
 STEPPER_FG = "#e7f1ff"
@@ -156,6 +163,7 @@ class GimbalCard(ttk.Labelframe):
         self.l_var = tk.StringVar(value=cal.arm_length_mm)
         self.d_var = tk.StringVar(value=cal.gap_mm)
         self.theta_var = tk.StringVar(value=cal.theta_deg)
+        self.servo_speed_var = tk.StringVar(value=cal.servo_speed)
         self.status = tk.StringVar(value="角度可在本地计算。下发前要有站号、寄存器和零点。")
         self.geometry_ok = False
         self.motion_buttons: list[ttk.Button] = []
@@ -201,6 +209,18 @@ class GimbalCard(ttk.Labelframe):
         self._flat_button(servo_buttons, "由间隙算角度", self.compute_from_gap, 0, 0)
         self._flat_button(servo_buttons, "由角度算间隙", self.compute_from_theta, 0, 1)
         self._flat_button(servo_buttons, "设置零位", self.set_servo_zero, 1, 0)
+        speed_row = tk.Frame(servo, bg=SERVO_BG)
+        speed_row.pack(fill=X, pady=(8, 0))
+        tk.Label(speed_row, text="速度", bg=SERVO_BG, fg=SERVO_FG).pack(side=LEFT)
+        speed_entry = ttk.Entry(speed_row, textvariable=self.servo_speed_var, width=8)
+        speed_entry.pack(side=LEFT, padx=4)
+        self.motion_entries.append(speed_entry)
+        tk.Label(
+            speed_row,
+            text="寄存器 131。0=最大速度，留空不下发",
+            bg=SERVO_BG,
+            fg=SERVO_FG,
+        ).pack(side=LEFT)
         self._prominent_button(servo, "下发距离模式", self.send_distance, "#fff4e0", "#3d2a12")
         self._prominent_button(servo, "回零位", self.return_servo_zero, "#f3d7a1", "#3d2a12")
 
@@ -209,7 +229,7 @@ class GimbalCard(ttk.Labelframe):
         self.dir_var = tk.StringVar(value="0 正转")
         self.acc_var = tk.StringVar(value="20")
         self.target_mm_var = tk.StringVar()
-        self.mm_s_var = tk.StringVar()
+        self.mm_s_var = tk.StringVar(value=cal.mm_per_s or "100")
         self.position_var = tk.StringVar(value="当前位置: 未归零")
         self.hint_label = tk.Label(
             step,
@@ -443,6 +463,20 @@ class GimbalCard(ttk.Labelframe):
         self.cal.arm_length_mm = self.l_var.get().strip()
         self.cal.gap_mm = self.d_var.get().strip()
         self.cal.theta_deg = self.theta_var.get().strip()
+        self.cal.mm_per_s = self.mm_s_var.get().strip()
+        self.cal.servo_speed = self.servo_speed_var.get().strip()
+
+    def _servo_speed_write(self) -> tuple[dict | None, str | None]:
+        value, error = parse_servo_speed(self.servo_speed_var.get())
+        if error or value is None:
+            return None, error
+        reg = _register_address(self.cal.speed_reg)
+        if reg is None:
+            return None, "没有运行速度寄存器地址，不能下发速度。请在标定里确认 131。"
+        return (
+            {"cmd": "servo", "gimbal": self.index + 1, "op": "write", "reg": reg, "value": value},
+            None,
+        )
 
     def compute_from_gap(self) -> None:
         try:
@@ -515,8 +549,15 @@ class GimbalCard(ttk.Labelframe):
         except (TypeError, ValueError) as exc:
             self.status.set(str(exc))
             return
+        speed_write, speed_error = self._servo_speed_write()
+        if speed_error:
+            self.status.set(speed_error)
+            return
+        self.remember_geometry()
         if self.app.link is not None and self.app.armed.get():
             self.app.record_servo(self.index, float(self.theta_var.get()))
+        if speed_write is not None:
+            self.app.send(speed_write)
         self.app.send(
             {
                 "cmd": "servo",
@@ -785,9 +826,16 @@ class GimbalCard(ttk.Labelframe):
         if reason or planned is None:
             self.status.set(reason or "不能回零位")
             return
+        speed_write, speed_error = self._servo_speed_write()
+        if speed_error:
+            self.status.set(speed_error)
+            return
+        self.remember_geometry()
         self.app.send_gimbal_config(self.index)
         if self.app.recorder.recording:
             self.app.record_servo(self.index, 0)
+        if speed_write is not None:
+            self.app.send(speed_write)
         self.app.send({"cmd": "servo", "gimbal": self.index + 1, "op": "angle", "theta_deg": 0})
         self.last_servo_deg = 0
         self.theta_var.set("0")
@@ -815,6 +863,7 @@ class CalibrationDialog(ttk.Toplevel):
             "counts_per_rev": tk.StringVar(value=cal.counts_per_rev),
             "target_reg": tk.StringVar(value=cal.target_reg),
             "torque_reg": tk.StringVar(value=cal.torque_reg),
+            "speed_reg": tk.StringVar(value=cal.speed_reg),
             "position_reg": tk.StringVar(value=cal.position_reg),
             "counts_per_mm": tk.StringVar(value=cal.counts_per_mm),
             "lock_reg": tk.StringVar(value=cal.lock_reg),
@@ -878,6 +927,7 @@ class CalibrationDialog(ttk.Toplevel):
         for label, key in (
             ("目标位置寄存器", "target_reg"),
             ("扭矩寄存器", "torque_reg"),
+            ("运行速度寄存器", "speed_reg"),
             ("当前位置寄存器", "position_reg"),
             ("锁标志寄存器", "lock_reg"),
             ("故障复位寄存器", "fault_reset_reg"),
@@ -960,6 +1010,7 @@ class CalibrationDialog(ttk.Toplevel):
     def fill_reference(self) -> None:
         self.vars["target_reg"].set(SM2924_REFERENCE["target_reg"])
         self.vars["torque_reg"].set(SM2924_REFERENCE["torque_reg"])
+        self.vars["speed_reg"].set(SM2924_REFERENCE["speed_reg"])
         self.vars["position_reg"].set(SM2924_REFERENCE["position_reg"])
         self.vars["lock_reg"].set(SM2924_REFERENCE["lock_reg"])
         self.vars["fault_reset_reg"].set(SM2924_REFERENCE["fault_reset_reg"])
@@ -1168,6 +1219,7 @@ class CalibrationDialog(ttk.Toplevel):
             "position_reg",
             "lock_reg",
             "fault_reset_reg",
+            "speed_reg",
             "target_reg",
             "torque_reg",
         ):
@@ -1546,6 +1598,8 @@ class GimbalApp(ttk.Window):
             target_reg=whole(card.cal.target_reg),
             position_reg=whole(card.cal.position_reg),
             torque_reg=whole(card.cal.torque_reg),
+            servo_speed=parse_servo_speed(card.servo_speed_var.get())[0],
+            speed_reg=whole(card.cal.speed_reg),
             rail_homed=card.rail_homed,
             mm_per_s=number(card.mm_s_var.get()),
             accel=number(card.acc_var.get()),
@@ -1564,6 +1618,11 @@ class GimbalApp(ttk.Window):
         except ScriptError as exc:
             self.script_status.set(str(exc))
             return
+        for card in self.cards:
+            _speed, speed_error = parse_servo_speed(card.servo_speed_var.get())
+            if speed_error:
+                self.script_status.set(f"{NAMES[card.index]} {speed_error}")
+                return
         facts = [self._card_facts(card) for card in self.cards]
         platforms = {index + 1: card.platform_state for index, card in enumerate(self.cards)}
         if not self.player.begin(

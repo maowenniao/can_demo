@@ -19,7 +19,7 @@ def test_only_documented_values_are_readable():
     assert notes["zero_counts"]["auto"] is False
     assert "旧计数" in notes["zero_counts"]["reason"]
     assert "中位" in notes["zero_counts"]["reason"]
-    for key in ("target_reg", "torque_reg", "position_reg", "lock_reg", "fault_reset_reg"):
+    for key in ("target_reg", "torque_reg", "speed_reg", "position_reg", "lock_reg", "fault_reset_reg"):
         assert notes[key]["auto"] is False
         assert "地址" in notes[key]["reason"]
     empty = servo_position_probe("")

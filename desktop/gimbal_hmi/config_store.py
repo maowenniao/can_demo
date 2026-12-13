@@ -17,7 +17,7 @@ SERVO_STATIONS = ("11", "12", "13", "14")
 SERVO_MEMORY_NOTE = (
     "舵机默认值来自实机内存表（固件 2008，舵机版本 2003，发布日期 2022-07-15）。"
     "G1–G4 站号 11、12、13、14。每圈 4096。"
-    "目标位置 128，扭矩开关 129，当前位置 257，锁标志 133，故障复位 134。"
+    "目标位置 128，扭矩开关 129，运行速度 131，当前位置 257，锁标志 133，故障复位 134。"
     "这些格可以改。θ0、臂长、间隙和角度仍要按台测量。"
 )
 SM2924_REFERENCE = {
@@ -49,6 +49,9 @@ class GimbalCal:
     counts_per_mm: str = ""
     lock_reg: str = ""
     fault_reset_reg: str = ""
+    speed_reg: str = ""
+    mm_per_s: str = ""
+    servo_speed: str = ""
     zero_set: bool = False
     clockwise_positive: bool = True
     reference_filled: bool = False
@@ -86,6 +89,7 @@ def ensure_servo_defaults(cal: GimbalCal, index: int) -> None:
         ("position_reg", SM2924_REFERENCE["position_reg"]),
         ("lock_reg", SM2924_REFERENCE["lock_reg"]),
         ("fault_reset_reg", SM2924_REFERENCE["fault_reset_reg"]),
+        ("speed_reg", SM2924_REFERENCE["speed_reg"]),
     ):
         if _blank(getattr(cal, key)):
             setattr(cal, key, value)
@@ -121,6 +125,8 @@ def ensure_rail_defaults(cal: GimbalCal) -> None:
         cal.pulses_per_rev = str(HANDBOOK_COUNTS_PER_REV)
     if not cal.reduction_ratio.strip():
         cal.reduction_ratio = str(MOTOR_REVS_PER_SCREW_REV)
+    if not cal.mm_per_s.strip():
+        cal.mm_per_s = "100"
     text, _error = counts_text_from_inputs(cal.pulses_per_rev, cal.lead_mm, cal.reduction_ratio)
     cal.counts_per_mm = text or ""
 

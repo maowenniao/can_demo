@@ -225,6 +225,7 @@ class SimLink:
         self.home_dir = [0, 0, 0, 0]
         self.raw_pos = [0, 0, 0, 0]
         self.servo_counts = [None, None, None, None]
+        self.servo_registers = [dict() for _ in range(4)]
         self.online_gimbals = {1, 2, 3, 4}
         self.scanned = False
 
@@ -525,6 +526,34 @@ class SimLink:
                 }
             )
             return
+        if op == "write":
+            if not self.armed:
+                self._emit({"evt": "err", "code": "not_armed", "sim": True, "gimbal": gimbal, "msg": "写寄存器需要先解锁"})
+                return
+            try:
+                reg = int(payload.get("reg"))
+                value = int(payload.get("value"))
+            except (TypeError, ValueError):
+                self._emit({"evt": "err", "code": "bad_write", "sim": True, "gimbal": gimbal, "msg": "写寄存器需要 reg 与 value"})
+                return
+            if not 0 <= reg <= 65535 or not 0 <= value <= 65535 or not 1 <= gimbal <= 4:
+                self._emit({"evt": "err", "code": "bad_write", "sim": True, "gimbal": gimbal, "msg": "速度须是 0–65535"})
+                return
+            self.servo_registers[gimbal - 1][reg] = value
+            self._emit(
+                {
+                    "evt": "ack",
+                    "cmd": "servo",
+                    "op": "write",
+                    "ok": True,
+                    "sim": True,
+                    "gimbal": gimbal,
+                    "station": self.servo_station[gimbal - 1],
+                    "reg": reg,
+                    "value": value,
+                }
+            )
+            return
         if op == "read":
             position = self.servo_counts[gimbal - 1] if 1 <= gimbal <= 4 else None
             self._emit(
@@ -538,8 +567,9 @@ class SimLink:
                     "position": position,
                 }
             )
-            shown = 1000 if position is None else int(position)
             reg = int(payload.get("reg", 0))
+            stored = self.servo_registers[gimbal - 1].get(reg) if 1 <= gimbal <= 4 else None
+            shown = stored if stored is not None else (1000 if position is None else int(position))
             station = self.servo_station[gimbal - 1] if 1 <= gimbal <= 4 else 0
             self._emit(
                 {

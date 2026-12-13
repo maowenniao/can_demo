@@ -75,6 +75,8 @@ class GimbalFacts:
     target_reg: int | None = None
     position_reg: int | None = None
     torque_reg: int | None = None
+    servo_speed: int | None = None
+    speed_reg: int | None = None
     rail_homed: bool = False
     mm_per_s: float | None = None
     accel: float | None = None
@@ -237,6 +239,8 @@ def preflight(
                     reason = _need_servo(facts[index], index)
                     if reason:
                         return reason
+                    if facts[index].servo_speed is not None and facts[index].speed_reg is None:
+                        return f"{_name(index)} 填了舵机速度，但没有运行速度寄存器地址"
         elif instr.kind == "STOP":
             continue
     return None
@@ -690,6 +694,16 @@ class Player:
                         float(facts.counts_per_rev or 0),
                         clockwise_positive=facts.clockwise_positive,
                     )
+                    if facts.servo_speed is not None and facts.speed_reg is not None:
+                        commands.append(
+                            {
+                                "cmd": "servo",
+                                "gimbal": index + 1,
+                                "op": "write",
+                                "reg": facts.speed_reg,
+                                "value": facts.servo_speed,
+                            }
+                        )
                     commands.append(
                         {
                             "cmd": "servo",

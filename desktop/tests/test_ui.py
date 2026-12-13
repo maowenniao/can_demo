@@ -87,6 +87,8 @@ def test_cards_separate_motors_and_keep_status_visible():
             assert "1–200" in text
             assert "速度 RPM" not in text
             assert card.acc_var.get() == "20"
+            assert card.mm_s_var.get() == "100"
+            assert card.servo_speed_var.get() == ""
             assert card.hint_label.cget("text").endswith("加减速度必须是 1–200。")
             bottom = card.status_label.winfo_rooty() + card.status_label.winfo_height()
             window_bottom = app.winfo_rooty() + app.winfo_height()

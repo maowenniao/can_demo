@@ -12,6 +12,9 @@ def test_fresh_config_uses_servo_memory_table():
         assert cal.position_reg == "257"
         assert cal.lock_reg == "133"
         assert cal.fault_reset_reg == "134"
+        assert cal.speed_reg == "131"
+        assert cal.mm_per_s == "100"
+        assert cal.servo_speed == ""
         assert cal.counts_per_rev == "4096"
         assert cal.zero_counts == ""
         assert cal.arm_length_mm == ""
@@ -47,6 +50,9 @@ def test_blank_old_config_fills_defaults_and_keeps_custom_values(tmp_path, monke
                         "position_reg": "300",
                         "lock_reg": "202",
                         "fault_reset_reg": "203",
+                        "speed_reg": "140",
+                        "mm_per_s": "30",
+                        "servo_speed": "0",
                         "counts_per_rev": "3600",
                         "zero_counts": "1418",
                         "arm_length_mm": "100",
@@ -68,6 +74,9 @@ def test_blank_old_config_fills_defaults_and_keeps_custom_values(tmp_path, monke
     assert first.position_reg == "257"
     assert first.lock_reg == "133"
     assert first.fault_reset_reg == "134"
+    assert first.speed_reg == "131"
+    assert first.mm_per_s == "100"
+    assert first.servo_speed == ""
     assert first.counts_per_rev == "4096"
     assert first.zero_counts == ""
     assert first.arm_length_mm == ""
@@ -81,6 +90,9 @@ def test_blank_old_config_fills_defaults_and_keeps_custom_values(tmp_path, monke
     assert second.position_reg == "300"
     assert second.lock_reg == "202"
     assert second.fault_reset_reg == "203"
+    assert second.speed_reg == "140"
+    assert second.mm_per_s == "30"
+    assert second.servo_speed == "0"
     assert second.counts_per_rev == "3600"
     assert second.zero_counts == "1418"
     assert second.arm_length_mm == "100"

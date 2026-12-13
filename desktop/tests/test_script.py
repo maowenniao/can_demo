@@ -325,6 +325,21 @@ def test_default_wait_covers_long_travel_and_homing():
     assert lost.state == "running"
 
 
+def test_script_servo_move_writes_speed_register_first():
+    script = parse_script("gscr 1\nMOVE G1 servo=10\n")
+    player = Player()
+    facts = _facts(servo_speed=200, speed_reg=131)
+    assert player.begin(script, facts, connected=True, armed=True, loops=1)
+    sent = player.pump(0)
+    assert sent[0] == {"cmd": "servo", "gimbal": 1, "op": "write", "reg": 131, "value": 200}
+    assert sent[1]["op"] == "angle"
+    assert sent[1]["theta_deg"] == 10
+    plain = Player()
+    assert plain.begin(script, _facts(), connected=True, armed=True, loops=1)
+    only = plain.pump(0)
+    assert [item["op"] for item in only] == ["angle"]
+
+
 def test_reject_does_not_skip_the_line():
     script = parse_script("gscr 1\nMOVE G1 rail=1\nMOVE G3 rail=1\n")
     player = Player()

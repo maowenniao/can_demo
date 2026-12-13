@@ -23,6 +23,19 @@ def gap_mm_from_theta(arm_length_mm: float, theta_deg: float) -> float:
     return arm_length_mm * (1.0 - math.sin(math.radians(theta_deg)))
 
 
+def parse_servo_speed(text: str) -> tuple[int | None, str | None]:
+    """舵机速度是寄存器 131 的原始整数，不是 RPM。
+
+    留空表示这次不写速度。0 表示最大速度。非法文本返回说明，不换算成转速。
+    """
+    stripped = str(text).strip()
+    if stripped == "":
+        return None, None
+    if not stripped.isascii() or not stripped.isdigit() or int(stripped) > 65535:
+        return None, "舵机速度须是 0–65535 的整数。0 表示寄存器 131 的最大速度，留空则这次不改速度。"
+    return int(stripped), None
+
+
 def plan_servo_return_zero(
     *,
     connected: bool,

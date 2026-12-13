@@ -15,6 +15,7 @@ def test_calibration_memory_column_is_readonly_and_fills_by_station_and_reg():
         addresses = {
             "target_reg": "128",
             "torque_reg": "129",
+            "speed_reg": "131",
             "position_reg": "257",
             "lock_reg": "133",
             "fault_reset_reg": "134",
@@ -38,6 +39,7 @@ def test_calibration_memory_column_is_readonly_and_fills_by_station_and_reg():
         samples = {
             "target_reg": (128, 11),
             "torque_reg": (129, 22),
+            "speed_reg": (131, 400),
             "position_reg": (257, 3333),
             "lock_reg": (133, 0),
             "fault_reset_reg": (134, 4),

@@ -76,6 +76,12 @@ def field_notes() -> list[dict]:
             "reason": "这一格存的是地址。实机内存表确认 129。空白配置会填入该地址，读取不会改写它",
         },
         {
+            "key": "speed_reg",
+            "title": "运行速度寄存器",
+            "auto": False,
+            "reason": "这一格存的是地址。实机内存表确认 131。空白配置会填入该地址，读取不会改写它",
+        },
+        {
             "key": "position_reg",
             "title": "当前位置寄存器",
             "auto": False,
