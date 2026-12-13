@@ -528,6 +528,9 @@ class FirmwareUpdateDialog(ttk.Toplevel):
         self.refresh_version()
         if autoload:
             threading.Thread(target=self._load_remote, name="gimbal-fw-manifest", daemon=True).start()
+        from gimbal_hmi.theme import polish_buttons
+
+        polish_buttons(self)
 
     def show_manifest(self, manifest: ReleaseManifest) -> None:
         self._manifest = manifest

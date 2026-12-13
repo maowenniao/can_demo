@@ -466,6 +466,8 @@ class SimLink:
             )
             return
         if op == "read_pos":
+            raw = int(self.raw_pos[gimbal - 1]) if 1 <= gimbal <= 4 else 0
+            bits = raw & 0xFFFFFFFF
             self._emit(
                 {
                     "evt": "reg_read",
@@ -475,7 +477,7 @@ class SimLink:
                     "station": gimbal,
                     "fc": 4,
                     "reg": 0x2A,
-                    "values": [0, 0],
+                    "values": [(bits >> 16) & 0xFFFF, bits & 0xFFFF],
                 }
             )
         self._emit({"evt": "ack", "cmd": "stepper", "ok": True, "sim": True, "op": op, "gimbal": gimbal})

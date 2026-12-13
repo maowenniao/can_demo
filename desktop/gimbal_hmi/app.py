@@ -47,6 +47,9 @@ from gimbal_hmi.rail import (
     MOTOR_REVS_PER_SCREW_REV,
     LEFT_LIMIT_MM,
     RIGHT_LIMIT_MM,
+    HOME_STATUS_REG,
+    LIMIT_POLL_MS,
+    LIMIT_SETTLE_MM,
     arrival_delay_ms,
     counts_text_from_inputs,
     inferred_limit_lamps,
@@ -54,7 +57,7 @@ from gimbal_hmi.rail import (
     plan_rail_move,
 )
 from gimbal_hmi.script import GimbalFacts, Player, Recorder, ScriptError, format_number, parse_script
-from gimbal_hmi.theme import apply_ui_fonts, drop_tk_roots, ensure_tcl_msgcat
+from gimbal_hmi.theme import apply_ui_fonts, drop_tk_roots, ensure_tcl_msgcat, polish_buttons
 
 NAMES = ("G1", "G2", "G3", "G4")
 STEPPER_BG = "#1d4e89"
@@ -101,6 +104,7 @@ class ConfirmDialog(tk.Toplevel):
         self.grab_set()
         self.update_idletasks()
         self.geometry(f"+{parent.winfo_rootx() + 80}+{parent.winfo_rooty() + 120}")
+        polish_buttons(self)
 
     def _ok(self) -> None:
         self.result = True
@@ -304,6 +308,10 @@ class GimbalCard(ttk.Labelframe):
         self._right_released = False
         self._arrive_after_id = None
         self._arrive_token = 0
+        self._track_target: float | None = None
+        self._track_after_id = None
+        self._track_token = 0
+        self._homing = False
         tk.Label(
             step,
             text=LIMIT_NOTE,
@@ -355,11 +363,99 @@ class GimbalCard(ttk.Labelframe):
         after_id = self._arrive_after_id
         self._arrive_after_id = None
         self.pending_target_mm = None
+        self._track_target = None
         if after_id is not None:
             try:
                 self.app.after_cancel(after_id)
             except tk.TclError:
                 pass
+        self._stop_poll()
+
+    def _stop_poll(self) -> None:
+        self._track_token += 1
+        after_id = self._track_after_id
+        self._track_after_id = None
+        if after_id is not None:
+            try:
+                self.app.after_cancel(after_id)
+            except tk.TclError:
+                pass
+
+    def _start_tracking(self, target_mm: float) -> None:
+        self._homing = False
+        self._track_target = target_mm
+        self._arm_poll()
+
+    def _arm_poll(self) -> None:
+        self._stop_poll()
+        if self._track_target is None:
+            return
+        token = self._track_token
+        self._track_after_id = self.app.after(LIMIT_POLL_MS, lambda mark=token: self._poll_position(mark))
+
+    def _poll_position(self, token: int) -> None:
+        if token != self._track_token:
+            return
+        self._track_after_id = None
+        if self.app.link is None or self._homing or self._track_target is None:
+            return
+        if getattr(self.app, "_scan_after_id", None):
+            self._arm_poll()
+            return
+        player = getattr(self.app, "player", None)
+        if player is not None and player.stepper_poll_busy(self.index):
+            self._arm_poll()
+            return
+        self.app.send({"cmd": "stepper", "gimbal": self.index + 1, "op": "read_pos"})
+        if self._track_target is not None:
+            self._arm_poll()
+
+    def begin_homing(self) -> None:
+        """回零期间固件自己轮询 0x96。这时再读 0x2A 会把应答抢进状态机。"""
+        self._stop_poll()
+        self._track_target = None
+        self._homing = True
+
+    def abandon_homing(self) -> None:
+        self._homing = False
+
+    def stop_motion_watch(self, *, read_back: bool) -> None:
+        self._homing = False
+        self._cancel_arrival()
+        if read_back and self.app.link is not None:
+            self.request_position_sample()
+
+    def request_position_sample(self) -> None:
+        self.app.after(80, self._send_position_sample)
+
+    def _send_position_sample(self) -> None:
+        if self.app.link is None or not self.rail_homed or self._homing:
+            return
+        self.app.send({"cmd": "stepper", "gimbal": self.index + 1, "op": "read_pos"})
+
+    def note_live_rail_mm(self, mm: float) -> None:
+        """运动中的 0x2A。更新灯，取消猜到位的定时器，接近目标后停止轮询。"""
+        if self._left_released and mm > LEFT_LIMIT_MM:
+            self._left_released = False
+        if self._right_released and mm < RIGHT_LIMIT_MM:
+            self._right_released = False
+        self.last_rail_mm = mm
+        self.rail_homed = True
+        self.position_var.set(f"当前位置: {mm:.1f} mm")
+        self.refresh_limit_lamps()
+        self._arrive_token += 1
+        after_id = self._arrive_after_id
+        self._arrive_after_id = None
+        if after_id is not None:
+            try:
+                self.app.after_cancel(after_id)
+            except tk.TclError:
+                pass
+        target = self._track_target
+        if target is not None and abs(mm - target) <= LIMIT_SETTLE_MM:
+            self._stop_poll()
+            self._track_target = None
+            self.pending_target_mm = None
 
     def _schedule_arrival(self, target_mm: float, distance_mm: float) -> None:
         self._cancel_arrival()
@@ -431,15 +527,17 @@ class GimbalCard(ttk.Labelframe):
             function = int(event.get("fc"))
         except (TypeError, ValueError):
             return
+        if not self._event_for_this_stepper(event):
+            return
+        if function == 4 and reg == HOME_STATUS_REG and self._homing and event.get("ok"):
+            try:
+                status = int((event.get("values") or [None])[0]) & 0xFF
+            except (TypeError, ValueError, IndexError):
+                return
+            if status == 2:
+                self.note_rail_position(0.0)
+            return
         if function != 4 or reg != 0x2A:
-            return
-        gimbal = event.get("gimbal")
-        station = event.get("station")
-        if gimbal is not None and int(gimbal) != self.index + 1:
-            return
-        if station is not None and int(station) != self.index + 1:
-            return
-        if gimbal is None and station is None:
             return
         if not event.get("ok"):
             self.refresh_limit_lamps()
@@ -457,12 +555,16 @@ class GimbalCard(ttk.Labelframe):
         current = -raw if self.away_dir == 1 else raw
         per_mm = _blank_number(self.cal.counts_per_mm)
         if self.rail_homed and per_mm is not None and float(per_mm) > 0:
-            self.note_rail_position(current / float(per_mm))
+            mm = current / float(per_mm)
+        elif self.rail_homed and current == 0:
+            mm = 0.0
+        else:
+            self.refresh_limit_lamps()
             return
-        if self.rail_homed and current == 0:
-            self.note_rail_position(0.0)
+        if self._track_target is not None:
+            self.note_live_rail_mm(mm)
             return
-        self.refresh_limit_lamps()
+        self.note_rail_position(mm)
 
     def _block(self, parent, title: str, bg: str, fg: str) -> tk.Frame:
         block = tk.Frame(parent, bg=bg, padx=8, pady=8, highlightthickness=1, highlightbackground=fg)
@@ -479,16 +581,34 @@ class GimbalCard(ttk.Labelframe):
             fg=fg,
             activebackground=bg,
             activeforeground=fg,
+            disabledforeground="#ece7e1",
             relief="raised",
             bd=2,
             padx=8,
             pady=4,
         )
+        button._gimbal_face = {"bg": bg, "fg": fg, "disabled_bg": "#6e675f", "disabled_fg": "#ece7e1"}
         button.pack(fill=X, pady=3, ipady=2)
         self.motion_buttons.append(button)
 
     def _flat_button(self, parent, text: str, command, row: int, column: int) -> None:
-        button = ttk.Button(parent, text=text, command=command, bootstyle="secondary-outline")
+        bg, fg = "#fff6e4", "#2b1d08"
+        button = tk.Button(
+            parent,
+            text=text,
+            command=command,
+            font=(self.app.font[0], 11, "bold"),
+            bg=bg,
+            fg=fg,
+            activebackground="#ffe3b8",
+            activeforeground=fg,
+            disabledforeground="#ece7e1",
+            relief="raised",
+            bd=2,
+            padx=6,
+            pady=3,
+        )
+        button._gimbal_face = {"bg": bg, "fg": fg, "disabled_bg": "#6e675f", "disabled_fg": "#ece7e1"}
         button.grid(row=row, column=column, sticky="ew", padx=2, pady=2)
         parent.columnconfigure(column, weight=1)
         self.motion_buttons.append(button)
@@ -560,6 +680,13 @@ class GimbalCard(ttk.Labelframe):
         state = "disabled" if self.script_locked or self.presence_locked else "normal"
         for widget in self.motion_buttons + self.motion_entries:
             widget.configure(state=state)
+            face = getattr(widget, "_gimbal_face", None)
+            if not face:
+                continue
+            if state == "disabled":
+                widget.configure(bg=face["disabled_bg"], fg=face["disabled_fg"])
+            else:
+                widget.configure(bg=face["bg"], fg=face["fg"])
 
     def remember_geometry(self) -> None:
         self.cal.arm_length_mm = self.l_var.get().strip()
@@ -682,6 +809,7 @@ class GimbalCard(ttk.Labelframe):
         self.refresh_limit_lamps()
 
     def apply_homed(self, event: dict) -> None:
+        self._homing = False
         self._cancel_arrival()
         self._left_released = False
         self._right_released = False
@@ -733,6 +861,7 @@ class GimbalCard(ttk.Labelframe):
                 self._right_released = True
             self.refresh_limit_lamps()
             self._schedule_arrival(target_mm, distance_mm)
+            self._start_tracking(target_mm)
         direction = {"away": "离开零点", "toward": "回到零点", "stay": "已在目标"}.get(
             str(event.get("direction") or ""), str(event.get("direction") or "")
         )
@@ -1104,6 +1233,7 @@ class CalibrationDialog(ttk.Toplevel):
         self.protocol("WM_DELETE_WINDOW", self._close)
         self.update_idletasks()
         self.geometry(f"{max(560, self.winfo_reqwidth())}x{self.winfo_reqheight()}")
+        polish_buttons(self)
 
     def _section(self, parent, title: str, bg: str, fg: str) -> tk.Frame:
         block = tk.Frame(parent, bg=bg, padx=10, pady=8)
@@ -1434,7 +1564,21 @@ class GimbalApp(ttk.Window):
         ttk.Button(bar, text="刷新", command=self.refresh_ports, bootstyle="secondary").pack(side=LEFT)
         ttk.Button(bar, text="连接", command=self.connect_serial, bootstyle="success").pack(side=LEFT, padx=6)
         ttk.Button(bar, text="仿真", command=self.connect_sim, bootstyle="info").pack(side=LEFT)
-        ttk.Button(bar, text="断开", command=self.disconnect, bootstyle="secondary-outline").pack(side=LEFT, padx=6)
+        disconnect = tk.Button(
+            bar,
+            text="断开",
+            command=self.disconnect,
+            font=(self.font[0], 11, "bold"),
+            bg="#1d4e89",
+            fg="#f4f7fb",
+            activebackground="#163e70",
+            activeforeground="#f4f7fb",
+            relief="raised",
+            bd=2,
+            padx=8,
+            pady=2,
+        )
+        disconnect.pack(side=LEFT, padx=6)
         self.firmware_button = ttk.Button(bar, text="在线升级固件", command=self.open_firmware_update)
         self.firmware_button.pack(side=LEFT, padx=6)
         ttk.Button(bar, text="软件更新", command=self.open_software_update).pack(side=LEFT)
@@ -1482,6 +1626,7 @@ class GimbalApp(ttk.Window):
             self.cards.append(card)
         grid.columnconfigure(0, weight=1, uniform="gimbal")
         grid.columnconfigure(1, weight=1, uniform="gimbal")
+        polish_buttons(self)
 
     def _build_devices(self) -> None:
         box = ttk.Labelframe(self, text=" 已连接设备 ", padding=(12, 8))
@@ -1969,6 +2114,9 @@ class GimbalApp(ttk.Window):
         if not isinstance(gimbal, int) or not 1 <= gimbal <= 4:
             return
         card = self.cards[gimbal - 1]
+        if event.get("evt") == "err":
+            card.abandon_homing()
+            return
         if event.get("evt") == "homed":
             card.apply_homed(event)
         elif event.get("evt") == "rail_move":
@@ -2092,7 +2240,13 @@ class GimbalApp(ttk.Window):
                 bg, fg = label._online_bg, label._online_fg
             label.configure(text=text, bg=bg, fg=fg)
         for index, card in enumerate(self.cards):
-            card.show_platform(platforms.get(index + 1, "unknown"))
+            previous = card.platform_state
+            state = platforms.get(index + 1, "unknown")
+            card.show_platform(state)
+            if self.link is not None:
+                card.refresh_limit_lamps()
+                if state == "online" and previous != "online" and card.rail_homed:
+                    card.request_position_sample()
         online = event.get("online", [])
         if isinstance(online, list):
             shown = "、".join(str(item) for item in online) if online else "无"
@@ -2165,12 +2319,46 @@ class GimbalApp(ttk.Window):
             return
         if expects_bus_reply(payload):
             self.bus_quality.note_outbound(self._now_ms())
+        self._prepare_motion(payload)
         try:
             self.link.send(payload)
         except Exception as exc:  # noqa: BLE001 - show the port error on the console
             self._write_log(f"发送失败：{exc}")
             if hasattr(self, "device_hint"):
                 self.device_hint.set(f"发送失败：{exc}")
+            return
+        self._follow_motion(payload)
+
+    def _motion_card(self, payload: dict):
+        gimbal = payload.get("gimbal")
+        if not isinstance(gimbal, int) or not 1 <= gimbal <= 4 or not hasattr(self, "cards"):
+            return None
+        return self.cards[gimbal - 1]
+
+    def _prepare_motion(self, payload: dict) -> None:
+        if payload.get("cmd") == "estop":
+            for card in getattr(self, "cards", []):
+                card.stop_motion_watch(read_back=False)
+            return
+        if payload.get("cmd") != "stepper":
+            return
+        card = self._motion_card(payload)
+        if card is None:
+            return
+        if payload.get("op") == "home_limit" and payload.get("kind") == 2:
+            card.begin_homing()
+        elif payload.get("op") == "stop":
+            card.stop_motion_watch(read_back=False)
+
+    def _follow_motion(self, payload: dict) -> None:
+        if payload.get("cmd") == "estop":
+            for card in getattr(self, "cards", []):
+                card.request_position_sample()
+            return
+        if payload.get("cmd") == "stepper" and payload.get("op") == "stop":
+            card = self._motion_card(payload)
+            if card is not None:
+                card.request_position_sample()
 
     def send_gimbal_config(self, index: int) -> None:
         cal = self.config.gimbals[index]

@@ -2,11 +2,6 @@ name: Build Windows exe
 
 on:
   workflow_dispatch:
-  push:
-    branches: [main]
-    paths:
-      - "desktop/**"
-      - ".github/workflows/build-windows-exe.yml"
 
 permissions:
   contents: write

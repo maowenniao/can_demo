@@ -746,6 +746,13 @@ class Player:
             self._inflight = None
             self._inflight_since = None
 
+    def stepper_poll_busy(self, index: int) -> bool:
+        """这一台的到位查询还在等应答时，限位灯不要再插一帧 0x2A。"""
+        inflight = self._inflight
+        if self.state != "running" or inflight is None:
+            return False
+        return inflight.gimbal == index and inflight.kind in {"rail", "home"}
+
     def _poll_command(self, pending: Pending) -> dict:
         if pending.kind == "home":
             return {"cmd": "stepper", "gimbal": pending.gimbal + 1, "op": "read_home_status"}

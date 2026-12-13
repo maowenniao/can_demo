@@ -1,6 +1,7 @@
 from pathlib import Path
 
-from gimbal_hmi.theme import choose_mono_font, choose_ui_font
+from gimbal_hmi.app import GimbalApp
+from gimbal_hmi.theme import choose_mono_font, choose_ui_font, contrast_ratio
 
 
 def test_windows_prefers_microsoft_yahei_ui_over_songti():
@@ -28,6 +29,54 @@ def test_linux_falls_through_cjk_sans_then_default():
 def test_requirements_keep_ttkbootstrap_on_v1():
     text = Path("requirements.txt").read_text(encoding="utf-8")
     assert "ttkbootstrap>=1.10,<2" in text
+
+
+def _button_colors(widget) -> tuple[str, str]:
+    try:
+        style_name = str(widget.cget("style"))
+    except Exception:
+        style_name = ""
+    if style_name.endswith("TButton"):
+        import ttkbootstrap as ttk
+
+        style = ttk.Style()
+        state = ("disabled",) if str(widget.cget("state")) == "disabled" else ()
+        return (
+            style.lookup(style_name, "foreground", state) or "",
+            style.lookup(style_name, "background", state) or "",
+        )
+    return str(widget.cget("fg")), str(widget.cget("bg"))
+
+
+def test_enabled_buttons_stay_readable_on_dark_themes():
+    app = GimbalApp()
+    try:
+        found = {}
+
+        def walk(widget) -> None:
+            try:
+                found.setdefault(str(widget.cget("text")), widget)
+            except Exception:
+                pass
+            for child in widget.winfo_children():
+                walk(child)
+
+        walk(app)
+        for name in ("由间隙算角度", "由角度算间隙", "设置零位", "断开", "校准", "连接", "急停"):
+            button = found[name]
+            assert str(button.cget("state")) == "normal"
+            foreground, background = _button_colors(button)
+            ratio = contrast_ratio(foreground, background)
+            assert ratio is not None and ratio >= 4.5, name
+        gap = found["由间隙算角度"]
+        enabled = _button_colors(gap)
+        app.cards[0].set_locked(True)
+        assert str(gap.cget("state")) == "disabled"
+        assert _button_colors(gap) != enabled
+        disabled_ratio = contrast_ratio(*_button_colors(gap))
+        assert disabled_ratio is not None and disabled_ratio >= 3
+    finally:
+        app.destroy()
 
 
 def test_mono_prefers_consolas_then_cascadia_then_ui_font():

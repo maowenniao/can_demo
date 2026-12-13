@@ -304,6 +304,9 @@ class SoftwareUpdateDialog(ttk.Toplevel):
         self.geometry(f"+{app.winfo_rootx() + 80}+{app.winfo_rooty() + 80}")
         if autoload:
             self.refresh()
+        from gimbal_hmi.theme import polish_buttons
+
+        polish_buttons(self)
 
     def open_releases(self) -> None:
         webbrowser.open(RELEASES_PAGE)

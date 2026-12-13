@@ -2,6 +2,7 @@ import json
 
 from gimbal_hmi.app import LIMIT_LAMP_COLORS, LIMIT_NOTE, GimbalApp
 from gimbal_hmi.rail import inferred_limit_lamps
+from gimbal_hmi.script import Pending
 
 
 def _lamp(card, side: str) -> str:
@@ -206,6 +207,98 @@ def test_home_limit_turns_off_a_lit_right_lamp():
         assert card.position_var.get() == "当前位置: 2000.0 mm"
         assert _lamp(card, "right") == "standby"
         assert card.pending_target_mm is None
+    finally:
+        app.destroy()
+
+
+def test_live_position_lights_the_right_limit_before_the_timer():
+    app = GimbalApp()
+    try:
+        card = _home_at_zero(app)
+        card.apply_rail_move({"evt": "rail_move", "ok": True, "gimbal": 1, "mm": 2000, "delta_counts": 2000})
+        token = card._arrive_token
+        assert _lamp(card, "right") == "standby"
+        per_mm = float(card.cal.counts_per_mm)
+        counts = int(round(1999 * per_mm))
+        app._write_log(
+            json.dumps(
+                {
+                    "evt": "reg_read",
+                    "ok": True,
+                    "gimbal": 1,
+                    "station": 1,
+                    "fc": 4,
+                    "reg": 0x2A,
+                    "values": [(counts >> 16) & 0xFFFF, counts & 0xFFFF],
+                }
+            )
+        )
+        assert abs(card.last_rail_mm - 1999) < 0.05
+        assert _lamp(card, "right") == "active"
+        card._complete_pending_arrival(token)
+        assert abs(card.last_rail_mm - 1999) < 0.05
+    finally:
+        app.destroy()
+
+
+def test_home_status_lights_the_left_lamp_as_soon_as_the_switch_is_found():
+    app = GimbalApp()
+    try:
+        card = _home_at_zero(app)
+        card.note_rail_position(2000)
+        card.begin_homing()
+        assert _lamp(card, "right") == "active"
+        card._right_released = True
+        card.refresh_limit_lamps()
+        assert _lamp(card, "right") == "standby"
+        app._write_log(
+            json.dumps(
+                {
+                    "evt": "reg_read",
+                    "ok": True,
+                    "station": 1,
+                    "fc": 4,
+                    "reg": 0x96,
+                    "values": [2],
+                }
+            )
+        )
+        assert card.position_var.get() == "当前位置: 0.0 mm"
+        assert _lamp(card, "left") == "active"
+        assert card._homing
+    finally:
+        app.destroy()
+
+
+def test_position_poll_waits_while_the_script_owns_the_bus():
+    app = GimbalApp()
+    try:
+        card = _home_at_zero(app)
+        card._track_target = 500.0
+        card._track_token = 7
+        app.player.state = "running"
+        app.player._inflight = Pending(0, "rail")
+        before = app.log.text.get("1.0", "end")
+        card._poll_position(7)
+        assert app.log.text.get("1.0", "end") == before
+        assert card._track_after_id is not None
+        app.player._inflight = None
+        card._poll_position(card._track_token)
+        assert "read_pos" in app.log.text.get("1.0", "end")
+    finally:
+        app.destroy()
+
+
+def test_reconnect_shows_the_limit_from_the_known_position():
+    app = GimbalApp()
+    try:
+        card = _home_at_zero(app)
+        card.note_rail_position(2000)
+        app.disconnect()
+        assert _lamp(card, "right") == "inactive"
+        app.connect_sim()
+        assert "2000" in card.position_var.get()
+        assert _lamp(card, "right") == "active"
     finally:
         app.destroy()
 

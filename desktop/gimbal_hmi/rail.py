@@ -22,6 +22,10 @@ LEFT_LIMIT_MM = 1.0
 RIGHT_LIMIT_MM = 1999.0
 ARRIVAL_MARGIN_MS = 250
 DEFAULT_RAIL_MM_S = 100.0
+# 运动过程中读 0x2A 的间隔。只在固件已经把相对运动发出去之后读，不插入回零状态机。
+LIMIT_POLL_MS = 250
+LIMIT_SETTLE_MM = 1.0
+HOME_STATUS_REG = 0x96
 
 
 def rail_mm_per_motor_rev(
