@@ -500,6 +500,9 @@ class FirmwareUpdateDialog(ttk.Toplevel):
         ttk.Label(frame, textvariable=self.summary, wraplength=520, justify="left").pack(anchor="w")
         self.log = ScrolledText(frame, height=12, width=72, auto_hide=True)
         self.log.pack(fill=BOTH, expand=True, pady=(10, 0))
+        mono = getattr(self.app, "mono_font", None)
+        if mono is not None:
+            getattr(self.log, "text", self.log).configure(font=mono)
         row = ttk.Frame(frame)
         row.pack(fill=X, pady=(12, 0))
         self.cancel_button = ttk.Button(row, text="取消", command=self.close)

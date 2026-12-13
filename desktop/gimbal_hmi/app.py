@@ -49,6 +49,7 @@ from gimbal_hmi.rail import (
     plan_rail_move,
 )
 from gimbal_hmi.script import GimbalFacts, Player, Recorder, ScriptError, format_number, parse_script
+from gimbal_hmi.theme import apply_ui_fonts
 
 NAMES = ("G1", "G2", "G3", "G4")
 STEPPER_BG = "#1d4e89"
@@ -70,16 +71,6 @@ PULSE_HINT = (
     "导程 75 mm/圈（丝杆）。减速比 2.5：电机 2.5 圈，丝杆 1 圈，导轨 30 mm。\n"
     "加减速度必须是 1–200。"
 )
-
-
-def _font(root: tk.Misc) -> tuple[str, int]:
-    import tkinter.font as tkfont
-
-    families = set(tkfont.families(root))
-    for name in ("Noto Sans CJK SC", "Source Han Sans SC", "WenQuanYi Micro Hei", "DejaVu Sans"):
-        if name in families:
-            return (name, 10)
-    return ("TkDefaultFont", 10)
 
 
 class ConfirmDialog(tk.Toplevel):
@@ -515,13 +506,13 @@ class GimbalCard(ttk.Labelframe):
             if theta < 0 or theta > 90:
                 raise ValueError
         except ValueError:
-            canvas.create_text(width / 2, height / 2, text="待计算", fill="#c4c7ce")
+            canvas.create_text(width / 2, height / 2, text="待计算", fill="#c4c7ce", font=(self.app.font[0], 10))
             return
         span = 72
         origin_x, origin_y = 24, 12
         line_y = origin_y + span
         canvas.create_line(12, line_y, width - 12, line_y, fill="#8ab4f8", width=2)
-        canvas.create_text(width - 46, line_y - 12, text="直线 n", fill="#8ab4f8")
+        canvas.create_text(width - 46, line_y - 12, text="直线 n", fill="#8ab4f8", font=(self.app.font[0], 9))
         radians = math.radians(theta)
         end_x = origin_x + span * math.cos(radians)
         end_y = origin_y + span * math.sin(radians)
@@ -529,7 +520,9 @@ class GimbalCard(ttk.Labelframe):
         canvas.create_line(end_x, end_y, end_x, line_y, fill="#81c995", dash=(3, 2))
         canvas.create_oval(origin_x - 3, origin_y - 3, origin_x + 3, origin_y + 3, fill="#e8eaed", outline="")
         canvas.create_oval(end_x - 3, end_y - 3, end_x + 3, end_y + 3, fill="#81c995", outline="")
-        canvas.create_text(12, height - 10, text="0° 平行直线，顺时针摆向直线", fill="#9aa0a6", anchor="w")
+        canvas.create_text(
+            12, height - 10, text="0° 平行直线，顺时针摆向直线", fill="#9aa0a6", anchor="w", font=(self.app.font[0], 8)
+        )
 
     def send_distance(self) -> None:
         self.compute_from_gap()
@@ -1238,8 +1231,9 @@ class GimbalApp(ttk.Window):
         super().__init__(title="四台双轴云台", themename="bootstrap-dark")
         self.geometry("1680x1760")
         self.minsize(1280, 1100)
-        self.font = _font(self)
-        self.option_add("*Font", self.font)
+        ui_family, mono_family = apply_ui_fonts(self)
+        self.font = (ui_family, 10)
+        self.mono_font = (mono_family, 10)
         self.config_data = load_config()
         self.config = self.config_data
         self.link = None
@@ -1298,6 +1292,7 @@ class GimbalApp(ttk.Window):
         log_frame = self.log_frame
         self.log = ScrolledText(log_frame, height=6, auto_hide=True)
         self.log.pack(fill=X)
+        getattr(self.log, "text", self.log).configure(font=self.mono_font)
         self._write_log(
             "界面已启动。步进 G1–G4 站号 1–4，舵机站号 11–14，共用 115200 8N1。"
             "新的 PD57S1 出厂是私有协议、地址 01H，要单机先切到 Modbus 再改址，然后才能并网。"
@@ -1398,6 +1393,7 @@ class GimbalApp(ttk.Window):
             insertbackground="#e7eef8",
             selectbackground="#3d6fbf",
             relief="flat",
+            font=self.mono_font,
         )
         self.script_editor.pack(fill=BOTH, expand=True, pady=4)
         self.script_editor.tag_configure("current", background="#6b5420", foreground="#fff8e8")
