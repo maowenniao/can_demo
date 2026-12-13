@@ -17,6 +17,9 @@ MOTOR_REVS_PER_SCREW_REV = 2.5
 RAIL_MIN_MM = 0.0
 RAIL_MAX_MM = 2000.0
 HOMING_MAX_MM_S = 50.0
+# PD57S1 协议没有 DIR/EN 限位电平寄存器。灯只按回零结果和已知位置推算。
+LEFT_LIMIT_MM = 1.0
+RIGHT_LIMIT_MM = 1999.0
 
 
 def rail_mm_per_motor_rev(
@@ -204,3 +207,18 @@ def plan_rail_move(
         },
         None,
     )
+
+
+def inferred_limit_lamps(*, connected: bool, homed: bool, position_mm: float | None) -> tuple[str, str]:
+    """左灯、右灯。取值是 inactive、standby、active。
+
+    未连接或未归零时两灯都灭。已归零后，位置不超过 1 mm 点亮左灯，
+    不少于 1999 mm 点亮右灯，其余行程两灯保持暗绿色待机。
+    """
+    if not connected or not homed:
+        return ("inactive", "inactive")
+    if position_mm is not None and position_mm <= LEFT_LIMIT_MM:
+        return ("active", "standby")
+    if position_mm is not None and position_mm >= RIGHT_LIMIT_MM:
+        return ("standby", "active")
+    return ("standby", "standby")

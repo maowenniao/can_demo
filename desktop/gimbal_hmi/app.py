@@ -34,11 +34,20 @@ from gimbal_hmi.firmware_update import FirmwareUpdateDialog
 from gimbal_hmi.geometry import gap_mm_from_theta, plan_servo_return_zero, servo_target_message, theta_deg_from_gap, theta_to_counts
 from gimbal_hmi.link import SerialLink, SimLink, list_serial_ports
 from gimbal_hmi.presence import SERVO_STATIONS, STEPPER_STATIONS, command_block_reason
-from gimbal_hmi.rail import MOTOR_REVS_PER_SCREW_REV, counts_text_from_inputs, plan_homing_speed, plan_rail_move
+from gimbal_hmi.rail import (
+    MOTOR_REVS_PER_SCREW_REV,
+    counts_text_from_inputs,
+    inferred_limit_lamps,
+    plan_homing_speed,
+    plan_rail_move,
+)
 from gimbal_hmi.script import GimbalFacts, Player, Recorder, ScriptError, format_number, parse_script
 
 NAMES = ("G1", "G2", "G3", "G4")
 STEPPER_BG = "#1d4e89"
+SERVO_MEMORY_KEYS = ("target_reg", "torque_reg", "position_reg", "lock_reg", "fault_reset_reg")
+LIMIT_LAMP_COLORS = {"inactive": "#6b7280", "standby": "#166534", "active": "#ea580c"}
+LIMIT_NOTE = "按回零/位置推算（PD57S1 协议无硬件限位电平寄存器）"
 STEPPER_FG = "#e7f1ff"
 SERVO_BG = "#e09a2b"
 SERVO_FG = "#2b1d08"
@@ -101,6 +110,19 @@ class ConfirmDialog(tk.Toplevel):
         dialog = cls(parent, title, body)
         parent.wait_window(dialog)
         return dialog.result
+
+
+def _register_address(text: str) -> int | None:
+    stripped = text.strip()
+    if stripped == "":
+        return None
+    try:
+        value = int(stripped, 0)
+    except ValueError:
+        return None
+    if 0 <= value <= 65535:
+        return value
+    return None
 
 
 def _blank_number(text: str):
@@ -236,6 +258,24 @@ class GimbalCard(ttk.Labelframe):
             font=(self.app.font[0], 12, "bold"),
         )
         self.position_label.pack(anchor="w", fill=X, pady=(8, 2))
+        limits = tk.Frame(step, bg=STEPPER_BG)
+        limits.pack(anchor="w", fill=X, pady=(2, 0))
+        self.left_limit_canvas, self.left_limit_oval = self._limit_badge(limits, "左限位")
+        self.right_limit_canvas, self.right_limit_oval = self._limit_badge(limits, "右限位")
+        self.left_limit_state = "inactive"
+        self.right_limit_state = "inactive"
+        self.away_dir: int | None = None
+        tk.Label(
+            step,
+            text=LIMIT_NOTE,
+            justify="left",
+            anchor="w",
+            bg=STEPPER_BG,
+            fg="#d6e4f5",
+            font=(self.app.font[0], 9),
+            wraplength=300,
+        ).pack(anchor="w", fill=X, pady=(2, 4))
+        self.refresh_limit_lamps()
         self._prominent_button(step, "运动到距零点 mm", self.move_to_position, "#f4f8ff", "#10233f")
         self._prominent_button(step, "左有限位回零", lambda: self.home_limit(2), "#d7e6fb", "#10233f")
         self._prominent_button(step, "停止", self.send_stop, "#8f1d1d", "#fff8f6")
@@ -244,6 +284,69 @@ class GimbalCard(ttk.Labelframe):
         self._flat_button(step_buttons, "读到位", self.read_arrived, 0, 0)
         self.bind("<Configure>", self._fit_status, add="+")
         self.draw()
+
+    def _limit_badge(self, parent, title: str) -> tuple[tk.Canvas, int]:
+        box = tk.Frame(parent, bg=STEPPER_BG)
+        box.pack(side=LEFT, padx=(0, 12))
+        canvas = tk.Canvas(box, width=22, height=22, highlightthickness=0, bg=STEPPER_BG)
+        canvas.pack(side=LEFT)
+        oval = canvas.create_oval(3, 3, 19, 19, fill=LIMIT_LAMP_COLORS["inactive"], outline="#e5e7eb", width=1)
+        tk.Label(box, text=title, bg=STEPPER_BG, fg=STEPPER_FG, font=(self.app.font[0], 11, "bold")).pack(
+            side=LEFT, padx=(4, 0)
+        )
+        return canvas, oval
+
+    def refresh_limit_lamps(self) -> None:
+        left, right = inferred_limit_lamps(
+            connected=self.app.link is not None,
+            homed=self.rail_homed,
+            position_mm=self.last_rail_mm,
+        )
+        self.left_limit_state = left
+        self.right_limit_state = right
+        self.left_limit_canvas.itemconfigure(self.left_limit_oval, fill=LIMIT_LAMP_COLORS[left])
+        self.right_limit_canvas.itemconfigure(self.right_limit_oval, fill=LIMIT_LAMP_COLORS[right])
+
+    def note_stepper_reg_read(self, event: dict) -> None:
+        if event.get("evt") != "reg_read":
+            return
+        try:
+            reg = int(event.get("reg"))
+            function = int(event.get("fc"))
+        except (TypeError, ValueError):
+            return
+        if function != 4 or reg != 0x2A:
+            return
+        gimbal = event.get("gimbal")
+        station = event.get("station")
+        if gimbal is not None and int(gimbal) != self.index + 1:
+            return
+        if station is not None and int(station) != self.index + 1:
+            return
+        if gimbal is None and station is None:
+            return
+        if not event.get("ok"):
+            self.refresh_limit_lamps()
+            return
+        values = event.get("values") or []
+        if len(values) < 2:
+            self.refresh_limit_lamps()
+            return
+        try:
+            raw = ((int(values[0]) & 0xFFFF) << 16) | (int(values[1]) & 0xFFFF)
+        except (TypeError, ValueError):
+            return
+        if raw >= 0x80000000:
+            raw -= 0x100000000
+        current = -raw if self.away_dir == 1 else raw
+        per_mm = _blank_number(self.cal.counts_per_mm)
+        if self.rail_homed and per_mm is not None and float(per_mm) > 0:
+            self.last_rail_mm = current / float(per_mm)
+            self.position_var.set(f"当前位置: {self.last_rail_mm:.1f} mm")
+        elif self.rail_homed and current == 0:
+            self.last_rail_mm = 0.0
+            self.position_var.set("当前位置: 0.0 mm")
+        self.refresh_limit_lamps()
 
     def _block(self, parent, title: str, bg: str, fg: str) -> tk.Frame:
         block = tk.Frame(parent, bg=bg, padx=8, pady=8, highlightthickness=1, highlightbackground=fg)
@@ -428,17 +531,31 @@ class GimbalCard(ttk.Labelframe):
         self.last_rail_mm = mm
         self.rail_homed = True
         self.position_var.set(f"当前位置: {mm:.1f} mm")
+        self.refresh_limit_lamps()
 
     def apply_homed(self, event: dict) -> None:
         if event.get("ok"):
             self.rail_homed = True
-            self.last_rail_mm = 0
+            if "away_dir" in event:
+                try:
+                    self.away_dir = int(event.get("away_dir")) & 1
+                except (TypeError, ValueError):
+                    self.away_dir = None
+            elif "home_dir" in event:
+                try:
+                    self.away_dir = int(event.get("home_dir")) & 1 ^ 1
+                except (TypeError, ValueError):
+                    self.away_dir = None
+            self.last_rail_mm = 0.0
             self.position_var.set("当前位置: 0.0 mm")
             self.status.set("左限位回零完成，当前位置已清零。")
+            self.refresh_limit_lamps()
             return
         self.rail_homed = False
+        self.last_rail_mm = None
         self.position_var.set("当前位置: 未归零")
         self.status.set(str(event.get("msg") or "回零失败，位置未清零"))
+        self.refresh_limit_lamps()
 
     def apply_rail_move(self, event: dict) -> None:
         if not event.get("ok"):
@@ -446,8 +563,13 @@ class GimbalCard(ttk.Labelframe):
             return
         per_mm, _pulses, _error = rail_counts_for(self.cal)
         target = event.get("target_counts")
+        reported = event.get("mm")
         if per_mm and isinstance(target, (int, float)) and not isinstance(target, bool):
             self.note_rail_position(float(target) / per_mm)
+        elif isinstance(reported, (int, float)) and not isinstance(reported, bool):
+            self.note_rail_position(float(reported))
+        else:
+            self.refresh_limit_lamps()
         direction = {"away": "离开零点", "toward": "回到零点", "stay": "已在目标"}.get(
             str(event.get("direction") or ""), str(event.get("direction") or "")
         )
@@ -748,13 +870,20 @@ class CalibrationDialog(ttk.Toplevel):
             ("舵机站号", "servo_station"),
             ("θ0 计数", "zero_counts"),
             ("舵机每圈计数", "counts_per_rev"),
+        ):
+            self._row(servo, label, key, SERVO_BG, SERVO_FG)
+        self.memory_vars = {key: tk.StringVar(value="—") for key in SERVO_MEMORY_KEYS}
+        self.memory_entries: dict[str, ttk.Entry] = {}
+        self._memory_header(servo)
+        for label, key in (
             ("目标位置寄存器", "target_reg"),
             ("扭矩寄存器", "torque_reg"),
             ("当前位置寄存器", "position_reg"),
             ("锁标志寄存器", "lock_reg"),
             ("故障复位寄存器", "fault_reset_reg"),
         ):
-            self._row(servo, label, key, SERVO_BG, SERVO_FG)
+            self._row(servo, label, key, SERVO_BG, SERVO_FG, memory=True)
+            self.vars[key].trace_add("write", lambda *_args, name=key: self.memory_vars[name].set("—"))
         direction_row = tk.Frame(servo, bg=SERVO_BG)
         direction_row.pack(fill=X, pady=2)
         tk.Label(direction_row, text="舵机运动方向", width=16, anchor="w", bg=SERVO_BG, fg=SERVO_FG).pack(side=LEFT)
@@ -792,14 +921,25 @@ class CalibrationDialog(ttk.Toplevel):
         tk.Label(block, text=title, bg=bg, fg=fg, font=(self.app.font[0], 11, "bold")).pack(anchor="w", pady=(0, 4))
         return block
 
-    def _row(self, parent, label: str, key: str, bg: str, fg: str, readonly: bool = False) -> None:
+    def _memory_header(self, parent) -> None:
+        row = tk.Frame(parent, bg=SERVO_BG)
+        row.pack(fill=X, pady=(4, 0))
+        tk.Label(row, text="项目名称", width=16, anchor="w", bg=SERVO_BG, fg=SERVO_FG).pack(side=LEFT)
+        tk.Label(row, text="寄存器地址", width=18, anchor="w", bg=SERVO_BG, fg=SERVO_FG).pack(side=LEFT)
+        tk.Label(row, text="当前内存值", anchor="w", bg=SERVO_BG, fg=SERVO_FG).pack(side=LEFT, padx=(8, 0))
+
+    def _row(self, parent, label: str, key: str, bg: str, fg: str, readonly: bool = False, memory: bool = False) -> None:
         row = tk.Frame(parent, bg=bg)
         row.pack(fill=X, pady=2)
         tk.Label(row, text=label, width=16, anchor="w", bg=bg, fg=fg).pack(side=LEFT)
-        entry = ttk.Entry(row, textvariable=self.vars[key])
+        entry = ttk.Entry(row, textvariable=self.vars[key], width=18)
         if readonly:
             entry.configure(state="readonly")
         entry.pack(side=LEFT, fill=X, expand=True)
+        if memory:
+            shown = ttk.Entry(row, textvariable=self.memory_vars[key], width=12, state="readonly")
+            shown.pack(side=LEFT, padx=(8, 0))
+            self.memory_entries[key] = shown
 
     def _sync_counts(self, *_args) -> None:
         text, error = counts_text_from_inputs(
@@ -862,7 +1002,12 @@ class CalibrationDialog(ttk.Toplevel):
         if not alive or token != self._token or not self._waiting:
             return
         for kind in list(self._waiting):
-            self._read_lines[kind] = "没有等到应答"
+            if kind.startswith("mem:"):
+                key = kind[4:]
+                if key in self.memory_vars:
+                    self.memory_vars[key].set("超时")
+            else:
+                self._read_lines[kind] = "没有等到应答"
         self._waiting.clear()
         self._render_report()
 
@@ -880,23 +1025,32 @@ class CalibrationDialog(ttk.Toplevel):
         self.use_zero_button.configure(state="disabled")
         self._servo_probe = servo_position_probe(self.vars["position_reg"].get())
         self._stepper_probe = stepper_position_probe()
-        self._waiting = {"servo", "stepper"}
         self._read_lines = {}
         self._token += 1
         token = self._token
+        reads: list[tuple[str, int]] = []
+        for key in SERVO_MEMORY_KEYS:
+            self.memory_vars[key].set("—")
+            reg = _register_address(self.vars[key].get())
+            if reg is not None:
+                reads.append((key, reg))
+        self._waiting = {"stepper", *(f"mem:{key}" for key, _reg in reads)}
+        if any(key == "position_reg" for key, _reg in reads):
+            self._waiting.add("servo")
         self.app.reg_read_listener = self._on_reg_read
         self.read_report.set("正在只读这一台，不写寄存器。\n" + notes_text())
-        self.app.send(
-            {
-                "cmd": "servo",
-                "gimbal": self.card.index + 1,
-                "op": "read",
-                "reg": self._servo_probe["reg"],
-                "count": self._servo_probe["count"],
-            }
-        )
+        for _key, reg in reads:
+            self.app.send(
+                {
+                    "cmd": "servo",
+                    "gimbal": self.card.index + 1,
+                    "op": "read",
+                    "reg": reg,
+                    "count": 1,
+                }
+            )
         self.app.send({"cmd": "stepper", "gimbal": self.card.index + 1, "op": "read_pos"})
-        self.after(1500, lambda mark=token: self._read_timeout(mark))
+        self.after(3000, lambda mark=token: self._read_timeout(mark))
 
     def _on_reg_read(self, event: dict) -> None:
         if event.get("evt") == "err":
@@ -912,10 +1066,11 @@ class CalibrationDialog(ttk.Toplevel):
             function = int(event.get("fc"))
         except (TypeError, ValueError):
             return
-        kind = None
+        self._fill_memory(event, reg, function)
         if function == self._servo_probe["fc"] and reg == self._servo_probe["reg"]:
-            kind = "servo"
-        elif function == self._stepper_probe["fc"] and reg == self._stepper_probe["reg"]:
+            self._note_servo_position(event)
+        kind = None
+        if function == self._stepper_probe["fc"] and reg == self._stepper_probe["reg"]:
             kind = "stepper"
         if kind is None or kind not in self._waiting:
             return
@@ -923,17 +1078,6 @@ class CalibrationDialog(ttk.Toplevel):
         sim = "模拟。" if event.get("sim") else ""
         if not event.get("ok"):
             self._read_lines[kind] = f"{sim}读不到：{event.get('msg') or event.get('code') or '没有数据'}"
-        elif kind == "servo":
-            values = event.get("values") or []
-            if not values:
-                self._read_lines[kind] = f"{sim}应答里没有当前位置"
-            else:
-                self.pending_position = int(values[0])
-                self.use_zero_button.configure(state="normal")
-                self._read_lines[kind] = (
-                    f"{sim}当前位置 {self.pending_position}。{self._servo_probe['source']}。"
-                    "还没有写入 θ0。"
-                )
         else:
             values = event.get("values") or []
             combined = None
@@ -943,6 +1087,55 @@ class CalibrationDialog(ttk.Toplevel):
             extra = f"，高字在前拼成 {combined}" if combined is not None else ""
             self._read_lines[kind] = f"{sim}步进位置字 {shown}{extra}。{self._stepper_probe['source']}。"
         self._render_report()
+
+    def _note_servo_position(self, event: dict) -> None:
+        station = event.get("station")
+        expected = self._expected_servo_station()
+        if station is not None and expected is not None and int(station) != expected:
+            return
+        self._waiting.discard("servo")
+        sim = "模拟。" if event.get("sim") else ""
+        if not event.get("ok"):
+            self._read_lines["servo"] = f"{sim}读不到：{event.get('msg') or event.get('code') or '没有数据'}"
+        else:
+            values = event.get("values") or []
+            if not values:
+                self._read_lines["servo"] = f"{sim}应答里没有当前位置"
+            else:
+                self.pending_position = int(values[0])
+                self.use_zero_button.configure(state="normal")
+                self._read_lines["servo"] = (
+                    f"{sim}当前位置 {self.pending_position}。{self._servo_probe['source']}。"
+                    "还没有写入 θ0。"
+                )
+        self._render_report()
+
+    def _expected_servo_station(self) -> int | None:
+        parsed = _register_address(self.vars["servo_station"].get())
+        if parsed is not None and 1 <= parsed <= 253:
+            return parsed
+        return 11 + self.card.index
+
+    def _fill_memory(self, event: dict, reg: int, function: int) -> None:
+        if function != 3:
+            return
+        station = event.get("station")
+        expected = self._expected_servo_station()
+        if station is None or expected is None or int(station) != expected:
+            return
+        if event.get("ok"):
+            values = event.get("values") or []
+            try:
+                text = str(int(values[0]))
+            except (TypeError, ValueError, IndexError):
+                text = "失败"
+        else:
+            text = "失败"
+        for key in SERVO_MEMORY_KEYS:
+            address = _register_address(self.vars[key].get())
+            if address == reg:
+                self.memory_vars[key].set(text)
+                self._waiting.discard(f"mem:{key}")
 
     def _render_report(self) -> None:
         lines = []
@@ -1596,6 +1789,9 @@ class GimbalApp(ttk.Window):
             return
         if not isinstance(event, dict) or event.get("evt") not in {"reg_read", "err"}:
             return
+        if event.get("evt") == "reg_read":
+            for card in getattr(self, "cards", []):
+                card.note_stepper_reg_read(event)
         listener = getattr(self, "reg_read_listener", None)
         if listener is not None:
             listener(event)
@@ -1810,6 +2006,7 @@ class GimbalApp(ttk.Window):
         if hasattr(self, "cards"):
             for card in self.cards:
                 card.show_platform("unknown")
+                card.refresh_limit_lamps()
         if hasattr(self, "station_labels"):
             for station, label in self.station_labels.items():
                 label.configure(text=f"{station} 未扫描", bg=label._online_bg, fg=label._online_fg)
