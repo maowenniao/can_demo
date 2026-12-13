@@ -1380,7 +1380,7 @@ class GimbalApp(ttk.Window):
         try:
             super().__init__(title="四台双轴云台", themename="darkly")
         except tk.TclError as exc:
-            if "init.tcl" not in str(exc):
+            if "init.tcl" not in str(exc) and "tk.tcl" not in str(exc):
                 raise
             drop_tk_roots()
             super().__init__(title="四台双轴云台", themename="darkly")

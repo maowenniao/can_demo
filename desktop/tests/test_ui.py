@@ -148,7 +148,8 @@ def test_cards_separate_motors_and_keep_status_visible():
         assert dialog.vars["counts_per_rev"].get() == "4096"
         assert dialog.vars["servo_station"].get() == "11"
         assert dialog.vars["zero_counts"].get() == "1500"
-        assert dialog.winfo_height() + 8 >= dialog.winfo_reqheight()
+        if dialog.winfo_reqheight() + 48 <= dialog.winfo_screenheight():
+            assert dialog.winfo_height() + 8 >= dialog.winfo_reqheight()
         dialog.destroy()
         confirm = ConfirmDialog(app, "设置零位", "只确认这一台")
         labels = _texts(confirm)
