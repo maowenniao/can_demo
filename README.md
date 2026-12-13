@@ -46,6 +46,16 @@ python -m gimbal_hmi
 
 若找不到 `py`，第一条改用 `python -m venv .venv`。
 
+也可以不装 Python，直接从 [GitHub Releases 的 desktop-latest](https://github.com/maowenniao/can_demo/releases/tag/desktop-latest) 下载 `GimbalHMI.exe`，双击运行。配置仍写在用户目录的 `hmi.json`，不会写进安装包的临时目录。同一页的 `desktop-version.json` 给出版本号和 SHA256。程序里的「软件更新」可以对照这个清单下载新的 exe。
+
+要自己打包，在 `desktop` 目录用 PowerShell 运行：
+
+```powershell
+.\build_exe.ps1
+```
+
+它会安装依赖、跑测试，再编出 `desktop\dist\GimbalHMI.exe`。
+
 命令提示符 cmd 下激活用 `.venv\Scripts\activate.bat`。
 
 没有控制器时点「仿真」，或者什么都不连，直接在卡片里算角度。未连接时下发只留在日志里。顶栏「在线升级固件」从 GitHub 的 `firmware/release/manifest.json` 下载当前的 `bootloader.bin`、`partitions.bin` 和 `firmware.bin`，核对每个文件的大小和 SHA256 后再烧录。烧录程序是 esptool，`requirements.txt` 里已经列入。没有安装时界面会提示运行 `py -m pip install esptool`。升级前先在 CDC 下拉框里选中 ESP32-S3 的 COM 口。点「确定」后会停止正在运行的脚本、断开串口，再下载并烧录。完成后等 2–3 秒，再点「连接」。校验对不上或下载失败时不会烧录。同一窗口里有「脚本」页，用来打开、保存和回放 `.gscr`。固件不解释脚本。格式见 `docs/script.md`。

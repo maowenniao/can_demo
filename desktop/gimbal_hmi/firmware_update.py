@@ -38,6 +38,7 @@ BOARD_FLASH_MODE = "dio"
 BOARD_FLASH_FREQ = "80m"
 BOARD_FLASH_SIZE = "16MB"
 ESPTOOL_INSTALL = "py -m pip install esptool"
+ESPTOOL_CHILD = "--esptool-child"
 
 
 class FirmwareUpdateError(Exception):
@@ -72,7 +73,13 @@ class ReleaseManifest:
         raise FirmwareUpdateError(f"固件清单里没有 {name}。")
 
 
+def is_frozen() -> bool:
+    return bool(getattr(sys, "frozen", False))
+
+
 def esptool_install_hint() -> str:
+    if is_frozen():
+        return "安装包里没有带上 esptool，无法烧录。请重新下载 GimbalHMI.exe。"
     return f"没有安装 esptool。请在桌面环境里运行：{ESPTOOL_INSTALL}"
 
 
@@ -300,11 +307,16 @@ def download_verified(
     return paths
 
 
+def esptool_argv_prefix() -> list[str]:
+    """未打包时用 python -m esptool。打包后改走本程序的 --esptool-child，避免把界面再启动一次。"""
+    if is_frozen():
+        return [sys.executable, ESPTOOL_CHILD]
+    return [sys.executable, "-m", "esptool"]
+
+
 def build_esptool_argv(port: str, manifest: ReleaseManifest, paths: dict[str, Path]) -> list[str]:
     argv = [
-        sys.executable,
-        "-m",
-        "esptool",
+        *esptool_argv_prefix(),
         "--chip",
         manifest.chip,
         "--port",

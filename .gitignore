@@ -5,5 +5,7 @@ __pycache__/
 .pio/
 firmware/.pio/
 desktop/config.local.json
+desktop/build/
+desktop/dist/
 *.egg-info/
 .DS_Store

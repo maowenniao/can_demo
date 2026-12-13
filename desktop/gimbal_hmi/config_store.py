@@ -68,6 +68,7 @@ class AppConfig:
 
 
 def config_path() -> Path:
+    """用户配置。冻结后的程序也不能写到 PyInstaller 的 _MEIPASS 临时目录。"""
     override = os.environ.get("GIMBAL_CONFIG_PATH")
     if override:
         return Path(override)

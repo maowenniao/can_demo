@@ -1,0 +1,77 @@
+name: Build Windows exe
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "desktop/**"
+      - ".github/workflows/build-windows-exe.yml"
+
+permissions:
+  contents: write
+
+jobs:
+  package:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install
+        working-directory: desktop
+        run: python -m pip install -r requirements.txt pyinstaller
+
+      - name: Test
+        working-directory: desktop
+        env:
+          PYTHONPATH: .
+        run: python -m pytest -q
+
+      - name: Write build info
+        working-directory: desktop
+        shell: pwsh
+        run: |
+          $version = (Get-Date -Format "yyyy.MM.dd") + ".${{ github.run_number }}"
+          $commit = "${{ github.sha }}".Substring(0, 7)
+          @"
+          VERSION = "$version"
+          COMMIT = "$commit"
+          "@ | Set-Content -Path "gimbal_hmi\_build_info.py" -Encoding utf8
+          "GIMBAL_VERSION=$version" | Out-File -FilePath "$env:GITHUB_ENV" -Append -Encoding utf8
+          "GIMBAL_COMMIT=$commit" | Out-File -FilePath "$env:GITHUB_ENV" -Append -Encoding utf8
+
+      - name: Build
+        working-directory: desktop
+        run: python -m PyInstaller --noconfirm --clean gimbal_hmi.spec
+
+      - name: Version manifest
+        working-directory: desktop
+        env:
+          GIMBAL_EXE: dist/GimbalHMI.exe
+          GIMBAL_VERSION_JSON: dist/desktop-version.json
+          GIMBAL_SHA_TXT: dist/SHA256.txt
+        run: python write_desktop_version.py
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GimbalHMI
+          path: |
+            desktop/dist/GimbalHMI.exe
+            desktop/dist/desktop-version.json
+            desktop/dist/SHA256.txt
+
+      - name: Publish desktop-latest
+        working-directory: desktop
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: pwsh
+        run: |
+          gh release view desktop-latest 2>$null
+          if ($LASTEXITCODE -ne 0) {
+            gh release create desktop-latest --title "GimbalHMI Windows 可执行程序 (最新)" --notes "从本页下载最新的 GimbalHMI.exe。每次构建都会更新这个固定标签。校验值见 desktop-version.json 和 SHA256.txt。"
+          }
+          gh release upload desktop-latest dist/GimbalHMI.exe dist/desktop-version.json dist/SHA256.txt --clobber

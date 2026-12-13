@@ -32,6 +32,7 @@ from gimbal_hmi.config_store import (
     save_config,
 )
 from gimbal_hmi.firmware_update import FirmwareUpdateDialog
+from gimbal_hmi.software_update import SoftwareUpdateDialog
 from gimbal_hmi.geometry import (
     gap_mm_from_theta,
     parse_servo_speed,
@@ -1428,6 +1429,7 @@ class GimbalApp(ttk.Window):
         ttk.Button(bar, text="断开", command=self.disconnect, bootstyle="secondary-outline").pack(side=LEFT, padx=6)
         self.firmware_button = ttk.Button(bar, text="在线升级固件", command=self.open_firmware_update)
         self.firmware_button.pack(side=LEFT, padx=6)
+        ttk.Button(bar, text="软件更新", command=self.open_software_update).pack(side=LEFT)
         ttk.Button(bar, text="解锁", command=self.arm, bootstyle="warning").pack(side=LEFT, padx=(16, 6))
         ttk.Button(bar, text="急停", command=self.estop, bootstyle="danger").pack(side=LEFT)
         ttk.Label(bar, textvariable=self.conn_var).pack(side=RIGHT)
@@ -1830,6 +1832,9 @@ class GimbalApp(ttk.Window):
             return
         self.firmware_button.configure(state="disabled")
         FirmwareUpdateDialog(self, port)
+
+    def open_software_update(self) -> None:
+        SoftwareUpdateDialog(self)
 
     def _finish_playback(self) -> None:
         for card in self.cards:
