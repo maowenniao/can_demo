@@ -69,6 +69,29 @@ def choose_mono_font(families: set[str] | None, ui_family: str) -> str:
     return choose_family(families, MONO_FONT_CANDIDATES) or ui_family
 
 
+def drop_tk_roots() -> None:
+    """测试会反复创建根窗口。Windows 上旧解释器没清掉时，下一次会读不到 init.tcl。"""
+    import gc
+
+    root = getattr(tk, "_default_root", None)
+    if root is not None:
+        try:
+            root.destroy()
+        except tk.TclError:
+            pass
+    try:
+        tk._default_root = None
+    except (AttributeError, tk.TclError):
+        pass
+    try:
+        from ttkbootstrap.style import Style
+
+        Style.instance = None
+    except Exception:
+        pass
+    gc.collect()
+
+
 def ensure_tcl_msgcat() -> None:
     """ttkbootstrap 1.20 起会写 Tcl msgcat。Windows 的 Tcl 默认没加载这个包。"""
     try:

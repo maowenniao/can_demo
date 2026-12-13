@@ -29,9 +29,14 @@ jobs:
 
       - name: Test
         working-directory: desktop
+        shell: pwsh
         env:
           PYTHONPATH: .
-        run: python -m pytest -q
+        run: |
+          $prefix = python -c "import sys; print(sys.base_prefix)"
+          $env:TCL_LIBRARY = Join-Path $prefix "tcl\tcl8.6"
+          $env:TK_LIBRARY = Join-Path $prefix "tcl\tk8.6"
+          python -m pytest -q
 
       - name: Write build info
         working-directory: desktop
