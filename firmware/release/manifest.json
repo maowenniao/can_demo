@@ -1,7 +1,7 @@
 {
-  "firmware_commit": "dba017b30c64a112f387c84f49b12d475a63cf2d",
-  "version": "2026.12.13",
-  "notes": "停止和急停立即生效：回零中先发 0x93，再发 0xFC，然后发 0xFB。回零写入 0x95，每 100 ms 读 0x96，清零后写 0x90、0x98 和 0x99。舵机运动先写扭矩 129=1，并拒绝 0–4095 以外的计数。设中位补上 133=1，读回 257，桌面把读回计数存成零位。",
+  "firmware_commit": "108501d73edc0337074f21eaab34d2d1330ed521",
+  "version": "2026.12.13.1",
+  "notes": "hello 和 ping 的 fw_version、fw_commit 改为带引号的 JSON 字符串，桌面端可以读到固件版本。停止、回零限位、舵机扭矩和设中位读回仍在这一版里。",
   "chip": "esp32s3",
   "baud": 460800,
   "flash_mode": "dio",
@@ -23,8 +23,8 @@
     {
       "name": "firmware.bin",
       "offset": "0x10000",
-      "size": 603136,
-      "sha256": "76fac790c447c981da86c9f79dca2023505dc21fe87f03b98669272f17287a0b"
+      "size": 603664,
+      "sha256": "a8557e5f926e8589cbe5754ceb6128e3ac90d517f7a19be1d067826e6a0914da"
     }
   ]
 }

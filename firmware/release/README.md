@@ -4,13 +4,13 @@
 
 | 项 | 值 |
 | --- | --- |
-| 源码 commit | `dba017b30c64a112f387c84f49b12d475a63cf2d` |
-| 短 SHA | `dba017b` |
-| 版本 | `2026.12.13` |
+| 源码 commit | `108501d73edc0337074f21eaab34d2d1330ed521` |
+| 短 SHA | `108501d` |
+| 版本 | `2026.12.13.1` |
 | 编译命令 | `pio run -e esp32-s3-rs485-can` |
 | 编译日期 | 2026-12-13 |
 
-`hello` 和 `ping` 上报 `fw_version` 与 `fw_commit`。这一版里，停止和急停插到队列前面：正在回零时先发 `0x93`，再发 `0xFC`，然后发 `0xFB`。回零先写超时 `0x95`，`0x96` 每 100 ms 读一次，清零后写左原点 `0x90`、右原点 `0x98` 和限位 `0x99`。舵机运动先把扭矩开关 `129` 写 1，并拒绝 `0–4095` 以外的计数。设中位依次写 `133=0`、`134=4`、`133=1`，再读 `257`。分区表和 bootloader 与 `f48b6a7` 相同。
+`hello` 和 `ping` 上报的 `fw_version`、`fw_commit` 是带引号的 JSON 字符串。这一版修正了上一版把版本号写成裸数字、导致桌面端解析失败的问题。固件里的版本是 `2026.12.13.1`，提交号是 `108501d`。停止、回零限位、舵机扭矩和设中位读回仍包含在内。分区表和 bootloader 与 `dba017b` 相同。
 
 ## 文件
 
@@ -18,10 +18,10 @@
 | --- | ---: | --- |
 | `bootloader.bin` | 20096 | `57be7946f0ada18ae40cb1fa1e6794ac903bd97ccc0de06e0291fd2a93431e84` |
 | `partitions.bin` | 3072 | `1d9cca96de0fe07ad7fc0648b9878ddecd9ce565e38b589ad20fea698ed4c80c` |
-| `firmware.bin` | 603136 | `76fac790c447c981da86c9f79dca2023505dc21fe87f03b98669272f17287a0b` |
-| `gimbal-firmware-dba017b.zip` | 344917 | `909d6b4cd08f49c2bb6188f4da1cd4f632276aec776cc2862681c6975086829d` |
+| `firmware.bin` | 603664 | `a8557e5f926e8589cbe5754ceb6128e3ac90d517f7a19be1d067826e6a0914da` |
+| `gimbal-firmware-108501d.zip` | 345246 | `514dea0380ddf1010c7d65c7707292b307dc155576241adef40389e6e63ffa3c` |
 
-zip 里只有上面三个 bin，解压后在该目录烧录即可。`manifest.json` 给桌面「在线升级固件」用，里面还有 `version` 和 `notes`。
+zip 里只有上面三个 bin，解压后在该目录烧录即可。`manifest.json` 给桌面「在线升级固件」用，里面的 `version` 对应固件 `fw_version`，`firmware_commit` 对应 `fw_commit`。
 
 ## 烧录
 
