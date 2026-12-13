@@ -111,20 +111,43 @@ std::string devices_json(const hostcmd::Runtime& runtime) {
   return out.str();
 }
 
+constexpr int kLinkMissLimit = 3;
+
 bool note_station(hostcmd::Runtime& runtime, uint8_t station, bool up) {
   if (station == 0) {
     return false;
   }
-  const hostcmd::LinkState next = up ? hostcmd::kLinkUp : hostcmd::kLinkDown;
   bool changed = false;
   for (int i = 0; i < 4; ++i) {
-    if (runtime.gimbal[i].stepper_station == station && runtime.stepper_link[i] != next) {
-      runtime.stepper_link[i] = next;
-      changed = true;
+    if (runtime.gimbal[i].stepper_station == station) {
+      if (up) {
+        runtime.stepper_miss[i] = 0;
+        if (runtime.stepper_link[i] != hostcmd::kLinkUp) {
+          runtime.stepper_link[i] = hostcmd::kLinkUp;
+          changed = true;
+        }
+      } else if (runtime.stepper_miss[i] < 255) {
+        ++runtime.stepper_miss[i];
+        if (runtime.stepper_miss[i] >= kLinkMissLimit && runtime.stepper_link[i] != hostcmd::kLinkDown) {
+          runtime.stepper_link[i] = hostcmd::kLinkDown;
+          changed = true;
+        }
+      }
     }
-    if (runtime.gimbal[i].servo_station == station && runtime.servo_link[i] != next) {
-      runtime.servo_link[i] = next;
-      changed = true;
+    if (runtime.gimbal[i].servo_station == station) {
+      if (up) {
+        runtime.servo_miss[i] = 0;
+        if (runtime.servo_link[i] != hostcmd::kLinkUp) {
+          runtime.servo_link[i] = hostcmd::kLinkUp;
+          changed = true;
+        }
+      } else if (runtime.servo_miss[i] < 255) {
+        ++runtime.servo_miss[i];
+        if (runtime.servo_miss[i] >= kLinkMissLimit && runtime.servo_link[i] != hostcmd::kLinkDown) {
+          runtime.servo_link[i] = hostcmd::kLinkDown;
+          changed = true;
+        }
+      }
     }
   }
   return changed;

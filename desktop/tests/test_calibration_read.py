@@ -17,7 +17,8 @@ def test_only_documented_values_are_readable():
     assert notes["servo_station"]["auto"] is False
     assert "ID" in notes["servo_station"]["reason"]
     assert notes["zero_counts"]["auto"] is False
-    assert "不会自动覆盖" in notes["zero_counts"]["reason"]
+    assert "旧计数" in notes["zero_counts"]["reason"]
+    assert "中位" in notes["zero_counts"]["reason"]
     for key in ("target_reg", "torque_reg", "position_reg", "lock_reg", "fault_reset_reg"):
         assert notes[key]["auto"] is False
         assert "地址" in notes[key]["reason"]

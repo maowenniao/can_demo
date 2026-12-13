@@ -1,3 +1,4 @@
+import json
 import os
 from pathlib import Path
 
@@ -207,7 +208,24 @@ def test_sim_servo_return_zero_sends_angle_zero():
         app.destroy()
 
 
-def test_sim_move_to_specified_position():
+def test_distance_refuses_counts_past_one_turn():
+    app = GimbalApp()
+    try:
+        app.connect_sim()
+        app.arm()
+        card = app.cards[0]
+        card.cal.zero_counts = "3739"
+        card.cal.counts_per_rev = "4096"
+        card.cal.clockwise_positive = True
+        card.l_var.set("100")
+        card.d_var.set("20")
+        card.send_distance()
+        assert "4344" in card.status.get()
+        assert "0–4095" in card.status.get()
+        assert "标定" in card.status.get()
+        assert '"op": "distance"' not in app.log.text.get("1.0", "end")
+    finally:
+        app.destroy()
     app = GimbalApp()
     try:
         app.connect_sim()
@@ -274,7 +292,12 @@ def test_connected_devices_lock_absent_and_fault_cards():
         assert str(app.cards[1].motion_buttons[0].cget("state")) == "disabled"
         assert str(app.cards[0].motion_buttons[0].cget("state")) == "normal"
         app.send({"cmd": "stepper", "gimbal": 2, "op": "stop"})
-        assert "G2 未接入" in app.cards[1].status.get()
+        assert "G2 未接入" not in app.cards[1].status.get()
+        assert '"op": "stop"' in app.log.text.get("1.0", "end") or '"op":"stop"' in app.log.text.get("1.0", "end")
+        app.cards[0].show_platform("fault")
+        app.send({"cmd": "estop"})
+        assert "已锁定" not in app.cards[0].status.get()
+        assert '"cmd": "estop"' in app.log.text.get("1.0", "end") or '"cmd":"estop"' in app.log.text.get("1.0", "end")
         fault = build_devices_event({1: "online", 11: "offline", 2: "offline", 12: "offline", 3: "online", 13: "online", 4: "online", 14: "online"})
         app.apply_devices(fault)
         assert app.cards[0].platform_state == "fault"
@@ -284,5 +307,59 @@ def test_connected_devices_lock_absent_and_fault_cards():
         assert app.station_labels[11].cget("text") == "11 异常"
         app.send({"cmd": "servo", "gimbal": 1, "op": "set_center"})
         assert "已锁定" in app.cards[0].status.get()
+    finally:
+        app.destroy()
+
+
+def test_set_center_readback_saves_zero_counts():
+    app = GimbalApp()
+    try:
+        app.connect_sim()
+        app.arm()
+        card = app.cards[0]
+        card.cal.zero_counts = "3739"
+        card.cal.zero_set = False
+        card.issue_set_center()
+        assert card.cal.zero_counts == "2048"
+        assert card.cal.zero_set is True
+        assert "中位写入完成，读回当前位置 = 2048" in card.status.get()
+        saved = json.loads(_config_path.read_text(encoding="utf-8"))
+        assert saved["gimbals"][0]["zero_counts"] == "2048"
+        assert saved["gimbals"][0]["zero_set"] is True
+        log = app.log.text.get("1.0", "end")
+        assert '"op": "set_center"' in log or '"op":"set_center"' in log
+        card._awaiting_center = True
+        card.note_center_read(
+            {"evt": "reg_read", "ok": True, "station": 11, "reg": 257, "values": [3739]}
+        )
+        assert card.cal.zero_counts == "3739"
+        assert "舵机寄存器可能未生效" in card.status.get()
+        assert "3739" in card.status.get()
+    finally:
+        app.destroy()
+
+
+def test_use_as_zero_writes_center_instead_of_copying_the_old_count(monkeypatch):
+    app = GimbalApp()
+    try:
+        dialog = CalibrationDialog(app, app.cards[0])
+        dialog.pending_position = 3739
+        dialog.vars["zero_counts"].set("1500")
+        dialog.use_as_zero()
+        assert "请先连接并解锁" in dialog.read_report.get()
+        assert dialog.vars["zero_counts"].get() == "1500"
+        app.connect_sim()
+        dialog.use_as_zero()
+        assert "请先连接并解锁" in dialog.read_report.get()
+        assert dialog.vars["zero_counts"].get() == "1500"
+        app.arm()
+        monkeypatch.setattr(ConfirmDialog, "ask", classmethod(lambda cls, parent, title, body: True))
+        dialog.use_as_zero()
+        assert dialog.vars["zero_counts"].get() == "2048"
+        assert app.cards[0].cal.zero_counts == "2048"
+        assert app.cards[0].cal.zero_set is True
+        assert "中位写入完成，读回当前位置 = 2048" in dialog.read_report.get()
+        assert "3739" not in dialog.vars["zero_counts"].get()
+        dialog.destroy()
     finally:
         app.destroy()

@@ -1,6 +1,9 @@
 #include "calib.h"
 
+#include <math.h>
+
 #include "modbus_rtu.h"
+#include "rail_job.h"
 
 namespace calib {
 namespace {
@@ -8,12 +11,16 @@ namespace {
 constexpr modbus::CrcOrder kCrc = modbus::kCrcLowFirst;
 constexpr int kEnable = 1;
 constexpr int kLimits = 2;
+constexpr int kHomeTime = 9;
 constexpr int kHome = 3;
 constexpr int kReadHome = 4;
 constexpr int kReadStall = 5;
 constexpr int kReadRun = 6;
 constexpr int kBackoff = 7;
 constexpr int kZero = 8;
+constexpr int kOriginLeft = 10;
+constexpr int kOriginRight = 11;
+constexpr int kOriginEnable = 12;
 
 // 每次退让 1 个计数，不是毫米。200 次是主站放弃上限，不是手册行程。
 constexpr int kBackoffGiveUp = 200;
@@ -31,6 +38,17 @@ std::vector<uint8_t> home_left(uint8_t station, uint8_t dir, uint16_t speed) {
       0,
   };
   return modbus::write_multiple(station, 0x0091, data, 8, kCrc);
+}
+
+std::vector<uint8_t> write_i32(uint8_t station, uint16_t reg, int32_t value) {
+  const uint32_t bits = static_cast<uint32_t>(value);
+  const uint8_t data[4] = {
+      static_cast<uint8_t>((bits >> 24) & 0xFF),
+      static_cast<uint8_t>((bits >> 16) & 0xFF),
+      static_cast<uint8_t>((bits >> 8) & 0xFF),
+      static_cast<uint8_t>(bits & 0xFF),
+  };
+  return modbus::write_multiple(station, reg, data, 4, kCrc);
 }
 
 std::vector<uint8_t> backoff(uint8_t station, uint8_t away_dir, uint16_t speed) {
@@ -116,22 +134,33 @@ Output Machine::on_reply(const std::vector<uint8_t>& frame) {
     return send_frame(stepper, modbus::write_single(stepper, 0x0099, 0x0001, kCrc), kLimits);
   }
   if (phase_ == kLimits) {
+    const double per_mm = input_.counts_per_mm > 0 ? input_.counts_per_mm : (51200.0 / 30.0);
+    return send_frame(stepper, write_i32(stepper, 0x0095, railjob::homing_timeout_ms(input_.speed_rpm, per_mm)),
+                      kHomeTime);
+  }
+  if (phase_ == kHomeTime) {
     return send_frame(stepper, home_left(stepper, input_.dir, input_.speed_rpm), kHome);
   }
   if (phase_ == kHome) {
-    return send_frame(stepper, modbus::read_input(stepper, 0x0096, 1, kCrc), kReadHome);
+    Output out = send_frame(stepper, modbus::read_input(stepper, 0x0096, 1, kCrc), kReadHome);
+    out.hold_ms = 100;
+    return out;
   }
   if (phase_ == kReadHome) {
     uint8_t status = 0xFF;
     if (!read_status_byte(frame, status) || status == 0 || status == 1) {
-      return send_frame(stepper, modbus::read_input(stepper, 0x0096, 1, kCrc), kReadHome);
+      Output out = send_frame(stepper, modbus::read_input(stepper, 0x0096, 1, kCrc), kReadHome);
+      out.hold_ms = 100;
+      return out;
     }
     if (status == 3) {
       return finish(std::string("{\"evt\":\"calib\",\"gimbal\":") + std::to_string(input_.gimbal) +
                     ",\"ok\":false,\"msg\":\"回零状态 0x96 为 3，未找到零点。手册没有单独的限位输入寄存器\"}");
     }
     if (status != 2) {
-      return send_frame(stepper, modbus::read_input(stepper, 0x0096, 1, kCrc), kReadHome);
+      Output out = send_frame(stepper, modbus::read_input(stepper, 0x0096, 1, kCrc), kReadHome);
+      out.hold_ms = 100;
+      return out;
     }
     return send_frame(stepper, modbus::read_input(stepper, 0x002D, 1, kCrc), kReadStall);
   }
@@ -168,6 +197,20 @@ Output Machine::on_reply(const std::vector<uint8_t>& frame) {
     return send_frame(stepper, modbus::write_single(stepper, 0x00F8, 0x0001, kCrc), kZero);
   }
   if (phase_ == kZero) {
+    return send_frame(stepper, write_i32(stepper, 0x0090, 0), kOriginLeft);
+  }
+  if (phase_ == kOriginLeft) {
+    const double per_mm = input_.counts_per_mm > 0 ? input_.counts_per_mm : (51200.0 / 30.0);
+    long long span = ::llround(2000.0 * per_mm);
+    if ((input_.dir ^ 1) != 0) {
+      span = -span;
+    }
+    return send_frame(stepper, write_i32(stepper, 0x0098, static_cast<int32_t>(span)), kOriginRight);
+  }
+  if (phase_ == kOriginRight) {
+    return send_frame(stepper, modbus::write_single(stepper, 0x0099, 0x0001, kCrc), kOriginEnable);
+  }
+  if (phase_ == kOriginEnable) {
     Output out;
     out.mark_homed = true;
     out.home_dir = input_.dir;

@@ -488,7 +488,18 @@ class SimLink:
             if not self.armed:
                 self._emit({"evt": "err", "code": "not_armed", "sim": True, "gimbal": gimbal, "msg": "请先解锁"})
                 return
+            cal = self.calibration[gimbal - 1] if 1 <= gimbal <= 4 else {}
+            try:
+                midpoint = int(round(float(cal.get("counts_per_rev") or 4096) / 2))
+            except (TypeError, ValueError):
+                midpoint = 2048
+            try:
+                reg = int(cal.get("position_reg") or 257)
+            except (TypeError, ValueError):
+                reg = 257
             self.zero_set[gimbal - 1] = True
+            if 1 <= gimbal <= 4:
+                self.servo_counts[gimbal - 1] = midpoint
             self._emit(
                 {
                     "evt": "ack",
@@ -499,6 +510,18 @@ class SimLink:
                     "gimbal": gimbal,
                     "station": self.servo_station[gimbal - 1],
                     "msg": "只写这一台的置中",
+                }
+            )
+            self._emit(
+                {
+                    "evt": "reg_read",
+                    "ok": True,
+                    "sim": True,
+                    "gimbal": gimbal,
+                    "station": self.servo_station[gimbal - 1],
+                    "fc": 3,
+                    "reg": reg,
+                    "values": [midpoint],
                 }
             )
             return
@@ -565,6 +588,24 @@ class SimLink:
             float(cal["counts_per_rev"]),
             clockwise_positive=clockwise is not False,
         )
+        per_rev = float(cal["counts_per_rev"])
+        limit = int(per_rev) - 1
+        if counts < 0 or counts > limit:
+            self._emit(
+                {
+                    "evt": "err",
+                    "ok": False,
+                    "code": "counts_range",
+                    "sim": True,
+                    "gimbal": gimbal,
+                    "msg": (
+                        f"目标计数 {counts} 超出舵机有效范围 0–{limit}"
+                        f"（当前零位 {int(float(cal['zero_counts']))} 靠近上限），"
+                        "请到「标定」里切换「舵机运动方向」，或重新机械对中并把零位设在 2048 附近"
+                    ),
+                }
+            )
+            return
         if 1 <= gimbal <= 4:
             self.servo_counts[gimbal - 1] = counts
         self._emit(

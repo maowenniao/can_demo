@@ -70,10 +70,11 @@ int main() {
   auto broadcast = hostcmd::handle_line(runtime, "{\"cmd\":\"stepper\",\"gimbal\":1,\"op\":\"set_addr\",\"new_addr\":0}");
   expect(broadcast.actions.empty() && broadcast.json.find("bad_addr") != std::string::npos, "no broadcast");
   auto estop = hostcmd::handle_line(runtime, "{\"cmd\":\"estop\"}");
-  expect(estop.actions.size() == 4, "estop four steppers");
-  expect(estop.actions[0].station == 1 && estop.actions[3].station == 4, "stepper stations 1-4");
+  expect(estop.actions.size() == 8, "estop brakes then clears every stepper");
+  expect(estop.actions[0].station == 1 && estop.actions[6].station == 4, "stepper stations 1-4");
   expect(estop.actions[0].bytes[1] == 0x06 && estop.actions[0].bytes[3] == 0xFC, "estop is FC");
   expect(hex(estop.actions[0].bytes) == "01 06 00 FC 00 01 88 3A", "stop frame");
+  expect(estop.actions[1].bytes[3] == 0xFB && estop.clear_queue && estop.front, "clear status after brake");
   auto limits = hostcmd::handle_line(runtime, "{\"cmd\":\"stepper\",\"gimbal\":1,\"op\":\"limits\",\"enabled\":1}");
   expect(limits.actions.size() == 1 && hex(limits.actions[0].bytes) == "01 06 00 99 00 01 98 25", "open both limits");
   auto left = hostcmd::handle_line(runtime, "{\"cmd\":\"stepper\",\"gimbal\":1,\"op\":\"set_left_origin\",\"counts\":51200}");
@@ -128,12 +129,15 @@ int main() {
   expect(step.frame[3] == 0x99, "enable limits");
   step = machine.on_reply({1, 0x06, 0, 0x99, 0, 1, 0, 0});
   remember(step);
+  expect(step.frame[1] == 0x10 && step.frame[3] == 0x95, "homing timeout before start");
+  step = machine.on_reply({1, 0x10, 0, 0x95, 0, 2, 0, 0});
+  remember(step);
   expect(step.frame[1] == 0x10 && step.frame[3] == 0x91 && step.frame[7] == 2, "left limited home only");
   step = machine.on_reply({1, 0x10, 0, 0x91, 0, 4, 0, 0});
   remember(step);
   step = machine.on_reply({1, 0x04, 2, 0x00, 1, 0, 0});
   remember(step);
-  expect(step.frame[3] == 0x96, "still polling home status");
+  expect(step.frame[3] == 0x96 && step.hold_ms == 100, "still polling home status");
   step = machine.on_reply({1, 0x04, 2, 0x00, 2, 0, 0});
   remember(step);
   expect(step.frame[3] == 0x2D, "stall flag stands in for limit alarm");
@@ -144,6 +148,15 @@ int main() {
   remember(step);
   expect(step.frame.size() > 3 && step.frame[1] == 0x06 && step.frame[3] == 0xF8, "zero position after backoff");
   step = machine.on_reply({1, 0x06, 0, 0xF8, 0, 1, 0, 0});
+  remember(step);
+  expect(step.send && step.frame[3] == 0x90, "left origin is zero after clear");
+  step = machine.on_reply({1, 0x10, 0, 0x90, 0, 2, 0, 0});
+  remember(step);
+  expect(step.send && step.frame[3] == 0x98, "right origin follows travel");
+  step = machine.on_reply({1, 0x10, 0, 0x98, 0, 2, 0, 0});
+  remember(step);
+  expect(step.send && step.frame[3] == 0x99, "limits stay enabled");
+  step = machine.on_reply({1, 0x06, 0, 0x99, 0, 1, 0, 0});
   remember(step);
   expect(step.finished && !step.send && step.mark_homed && step.home_dir == 0, "calib records the left zero");
   expect(step.message.find("请先设置零位") != std::string::npos, "servo stays put");
@@ -246,9 +259,17 @@ int main() {
   expect(fault_read.actions.empty() && fault_read.json.find("platform_fault") != std::string::npos,
          "fault platform is not polled");
   auto estop_online = hostcmd::handle_line(scan_runtime, "{\"cmd\":\"estop\"}");
-  expect(estop_online.actions.size() == 2, "estop only answering steppers");
-  expect(estop_online.actions[0].station == 1 && estop_online.actions[1].station == 3, "estop skips absent steppers");
+  expect(estop_online.actions.size() == 8, "estop reaches every stepper");
+  expect(estop_online.actions[0].station == 1 && estop_online.actions[2].station == 2 &&
+             estop_online.actions[6].station == 4,
+         "estop does not skip a down stepper");
   expect(estop_online.abort_scan, "estop aborts a scan");
+  scan_runtime.stepper_link[0] = hostcmd::kLinkUp;
+  scan_runtime.servo_link[0] = hostcmd::kLinkDown;
+  auto fault_stop = hostcmd::handle_line(scan_runtime, "{\"cmd\":\"stepper\",\"gimbal\":1,\"op\":\"stop\"}");
+  expect(fault_stop.actions.size() == 2 && fault_stop.clear_queue && fault_stop.front, "stop ignores the platform lock");
+  expect(fault_stop.actions[0].bytes[3] == 0xFC && fault_stop.actions[1].bytes[3] == 0xFB, "stop is brake then clear");
+  expect(fault_stop.json.find("platform_fault") == std::string::npos, "stop is not rejected");
 
   hostcmd::Runtime bare;
   busscan::Scanner steppers_only;
@@ -295,26 +316,40 @@ int main() {
   auto homing = hostcmd::handle_line(
       rail, "{\"cmd\":\"stepper\",\"gimbal\":1,\"op\":\"home_limit\",\"kind\":2,\"dir\":0,\"speed_rpm\":20}");
   expect(homing.actions.size() == 1 && hex(homing.actions[0].bytes) == "01 06 00 99 00 01 98 25", "home enables limits");
-  auto home_go = railjob::shared_machine().on_reply(rail, {1, 0x06, 0, 0x99, 0, 1, 0, 0});
+  auto home_time = railjob::shared_machine().on_reply(rail, {1, 0x06, 0, 0x99, 0, 1, 0, 0});
+  expect(home_time.send && home_time.frame[1] == 0x10 && home_time.frame[3] == 0x95, "write homing timeout first");
+  expect(railjob::homing_timeout_ms(20, 51200.0 / 30.0) == 300000, "slow home uses the 300 s cap");
+  expect(railjob::homing_timeout_ms(100, 51200.0 / 30.0) == 90000, "fast home keeps the 90 s floor");
+  auto home_go = railjob::shared_machine().on_reply(rail, {1, 0x10, 0, 0x95, 0, 2, 0, 0});
   expect(home_go.send && home_go.frame.size() > 7 && home_go.frame[3] == 0x91 && home_go.frame[7] == 2 &&
              home_go.frame[8] == 0,
          "left limit home uses kind 2 and the chosen direction");
   auto home_poll = railjob::shared_machine().on_reply(rail, {1, 0x10, 0, 0x91, 0, 4, 0, 0});
-  expect(home_poll.send && home_poll.frame[1] == 0x04 && home_poll.frame[3] == 0x96, "poll homing status");
+  expect(home_poll.send && home_poll.frame[1] == 0x04 && home_poll.frame[3] == 0x96 && home_poll.hold_ms == 100,
+         "poll homing status every 100 ms");
   auto home_running = railjob::shared_machine().on_reply(rail, {1, 0x04, 2, 0x00, 1, 0, 0});
-  expect(home_running.send && home_running.frame[3] == 0x96, "status 1 keeps polling");
+  expect(home_running.send && home_running.frame[3] == 0x96 && home_running.hold_ms == 100, "status 1 keeps polling");
   auto home_done = railjob::shared_machine().on_reply(rail, {1, 0x04, 2, 0x00, 2, 0, 0});
   expect(home_done.send && hex(home_done.frame) == "01 06 00 F8 00 01 C9 FB", "complete home clears position");
   auto home_event = railjob::shared_machine().on_reply(rail, {1, 0x06, 0, 0xF8, 0, 1, 0, 0});
+  expect(home_event.send && home_event.frame[3] == 0x90, "left origin written as 0");
+  auto right_origin = railjob::shared_machine().on_reply(rail, {1, 0x10, 0, 0x90, 0, 2, 0, 0});
+  expect(right_origin.send && right_origin.frame[3] == 0x98, "right origin uses 2000 mm");
+  expect(right_origin.frame.size() > 10 && right_origin.frame[7] == 0xFF, "away direction stores a negative origin");
+  auto limits_again = railjob::shared_machine().on_reply(rail, {1, 0x10, 0, 0x98, 0, 2, 0, 0});
+  expect(limits_again.send && limits_again.frame[3] == 0x99, "limits confirmed after origins");
+  auto homed = railjob::shared_machine().on_reply(rail, {1, 0x06, 0, 0x99, 0, 1, 0, 0});
   expect(!railjob::shared_machine().active() && rail.homed[0] && rail.home_dir[0] == 0, "runtime remembers the zero");
-  expect(home_event.message.find("\"evt\":\"homed\"") != std::string::npos &&
-             home_event.message.find("\"pos_counts\":0") != std::string::npos &&
-             home_event.message.find("\"away_dir\":1") != std::string::npos,
+  expect(homed.message.find("\"evt\":\"homed\"") != std::string::npos &&
+             homed.message.find("\"pos_counts\":0") != std::string::npos &&
+             homed.message.find("\"away_dir\":1") != std::string::npos,
          "homed event");
   auto at_30 = hostcmd::handle_line(
       rail, "{\"cmd\":\"stepper\",\"gimbal\":1,\"op\":\"abs_mm\",\"acc\":10,\"speed_rpm\":20,\"mm\":30}");
-  expect(at_30.actions.size() == 1 && at_30.actions[0].bytes[1] == 0x04 && at_30.actions[0].bytes[3] == 0x2A,
-         "abs_mm first reads the live position");
+  expect(at_30.actions.size() == 1 && at_30.actions[0].bytes[1] == 0x06 && at_30.actions[0].bytes[3] == 0x99,
+         "abs_mm enables the travel limits first");
+  auto read_live = railjob::shared_machine().on_reply(rail, {1, 0x06, 0, 0x99, 0, 1, 0, 0});
+  expect(read_live.send && read_live.frame[1] == 0x04 && read_live.frame[3] == 0x2A, "then read the live position");
   auto move = railjob::shared_machine().on_reply(rail, {1, 0x04, 4, 0x00, 0x00, 0x00, 0x00, 0, 0});
   expect(move.send && move.frame[1] == 0x10 && move.frame[3] == 0xF3 && move.frame[7] == 1, "away from zero uses dir 1");
   expect(move.frame[11] == 0x00 && move.frame[12] == 0x00 && move.frame[13] == 0xC8 && move.frame[14] == 0x00,
@@ -324,24 +359,85 @@ int main() {
   rail.home_dir[0] = 0;
   auto back = hostcmd::handle_line(
       rail, "{\"cmd\":\"stepper\",\"gimbal\":1,\"op\":\"abs_mm\",\"acc\":10,\"speed_rpm\":20,\"mm\":0}");
-  expect(back.actions.size() == 1 && back.actions[0].bytes[3] == 0x2A, "return trip reads position again");
+  expect(back.actions.size() == 1 && back.actions[0].bytes[3] == 0x99, "return trip enables limits");
+  auto back_read = railjob::shared_machine().on_reply(rail, {1, 0x06, 0, 0x99, 0, 1, 0, 0});
+  expect(back_read.send && back_read.frame[3] == 0x2A, "return trip reads position again");
   auto toward = railjob::shared_machine().on_reply(rail, {1, 0x04, 4, 0xFF, 0xFF, 0x38, 0x00, 0, 0});
   expect(toward.send && toward.frame[3] == 0xF3 && toward.frame[7] == 0, "toward zero uses the home direction");
   expect(toward.message.find("\"direction\":\"toward\"") != std::string::npos, "rail_move says toward");
   auto stay_read = hostcmd::handle_line(
       rail, "{\"cmd\":\"stepper\",\"gimbal\":1,\"op\":\"abs_mm\",\"acc\":10,\"speed_rpm\":20,\"mm\":0}");
-  expect(stay_read.actions.size() == 1, "stay still reads position");
+  expect(stay_read.actions.size() == 1, "stay still enables limits");
+  auto stay_pos = railjob::shared_machine().on_reply(rail, {1, 0x06, 0, 0x99, 0, 1, 0, 0});
+  expect(stay_pos.send && stay_pos.frame[3] == 0x2A, "stay still reads position");
   auto stayed = railjob::shared_machine().on_reply(rail, {1, 0x04, 4, 0x00, 0x00, 0x00, 0x00, 0, 0});
   expect(!stayed.send && stayed.message.find("\"direction\":\"stay\"") != std::string::npos, "already at zero does not move");
   auto failed = hostcmd::handle_line(
       rail, "{\"cmd\":\"stepper\",\"gimbal\":1,\"op\":\"home_limit\",\"kind\":2,\"dir\":1,\"speed_rpm\":20}");
   expect(failed.actions.size() == 1, "second home starts");
   railjob::shared_machine().on_reply(rail, {1, 0x06, 0, 0x99, 0, 1, 0, 0});
+  railjob::shared_machine().on_reply(rail, {1, 0x10, 0, 0x95, 0, 2, 0, 0});
   railjob::shared_machine().on_reply(rail, {1, 0x10, 0, 0x91, 0, 4, 0, 0});
   auto missed = railjob::shared_machine().on_reply(rail, {1, 0x04, 2, 0x00, 3, 0, 0});
   expect(!missed.send && !railjob::shared_machine().active() && missed.message.find("\"ok\":false") != std::string::npos,
          "status 3 does not mark homed");
   expect(rail.home_dir[0] == 0, "failed home keeps the previous direction");
+  auto home_again = hostcmd::handle_line(
+      rail, "{\"cmd\":\"stepper\",\"gimbal\":1,\"op\":\"home_limit\",\"kind\":2,\"dir\":0,\"speed_rpm\":100}");
+  expect(home_again.actions.size() == 1 && railjob::shared_machine().homing(), "home is active");
+  auto halted = hostcmd::handle_line(rail, "{\"cmd\":\"stepper\",\"gimbal\":1,\"op\":\"stop\"}");
+  expect(halted.clear_queue && halted.front && halted.actions.size() == 3, "stop while homing sends three frames");
+  expect(halted.actions[0].bytes[3] == 0x93 && halted.actions[1].bytes[3] == 0xFC && halted.actions[2].bytes[3] == 0xFB,
+         "interrupt, brake, then clear status");
+  expect(!railjob::shared_machine().active(), "stop aborts the home job");
+
+  hostcmd::Runtime misses;
+  expect(!busscan::note_station(misses, 1, false) && misses.stepper_link[0] != hostcmd::kLinkDown, "one miss stays");
+  busscan::note_station(misses, 1, false);
+  expect(busscan::note_station(misses, 1, false) && misses.stepper_link[0] == hostcmd::kLinkDown,
+         "third miss marks the stepper offline");
+  expect(busscan::note_station(misses, 1, true) && misses.stepper_link[0] == hostcmd::kLinkUp, "a reply restores it");
+
+  hostcmd::Runtime servo_rt;
+  servo_rt.armed = true;
+  servo_rt.gimbal[0].target_reg_set = true;
+  servo_rt.gimbal[0].target_reg = 128;
+  servo_rt.gimbal[0].torque_reg_set = true;
+  servo_rt.gimbal[0].torque_reg = 129;
+  servo_rt.gimbal[0].zero_counts_set = true;
+  servo_rt.gimbal[0].zero_counts = 3739;
+  servo_rt.gimbal[0].counts_per_rev_set = true;
+  servo_rt.gimbal[0].counts_per_rev = 4096;
+  auto too_high = hostcmd::handle_line(
+      servo_rt, "{\"cmd\":\"servo\",\"gimbal\":1,\"op\":\"angle\",\"theta_deg\":53.13}");
+  expect(too_high.actions.empty() && too_high.json.find("counts_range") != std::string::npos &&
+             too_high.json.find("4344") != std::string::npos,
+         "servo target above 4095 is refused");
+  auto within = hostcmd::handle_line(servo_rt, "{\"cmd\":\"servo\",\"gimbal\":1,\"op\":\"angle\",\"theta_deg\":10}");
+  expect(within.actions.size() == 2 && within.actions[0].bytes[3] == 0x81 && within.actions[0].bytes[5] == 1,
+         "torque switch is turned on before the move");
+  expect(within.actions[1].bytes[3] == 0x80, "target position follows the torque enable");
+
+  servo_rt.gimbal[0].lock_reg_set = true;
+  servo_rt.gimbal[0].lock_reg = 133;
+  servo_rt.gimbal[0].fault_reset_reg_set = true;
+  servo_rt.gimbal[0].fault_reset_reg = 134;
+  servo_rt.gimbal[0].position_reg_set = true;
+  servo_rt.gimbal[0].position_reg = 257;
+  auto centered = hostcmd::handle_line(servo_rt, "{\"cmd\":\"servo\",\"gimbal\":1,\"op\":\"set_center\"}");
+  expect(centered.actions.size() == 4, "set center writes lock, current, lock, then reads position");
+  expect(centered.actions[0].bytes[1] == 0x06 && centered.actions[0].bytes[2] == 0x00 &&
+             centered.actions[0].bytes[3] == 133 && centered.actions[0].bytes[5] == 0,
+         "set center unlocks register 133");
+  expect(centered.actions[1].bytes[1] == 0x06 && centered.actions[1].bytes[3] == 134 && centered.actions[1].bytes[5] == 4,
+         "set center writes current position as the midpoint");
+  expect(centered.actions[2].bytes[1] == 0x06 && centered.actions[2].bytes[3] == 133 && centered.actions[2].bytes[5] == 1,
+         "set center locks register 133");
+  expect(centered.actions[3].bytes[1] == 0x03 && centered.actions[3].bytes[2] == 0x01 && centered.actions[3].bytes[3] == 0x01,
+         "set center reads position register 257");
+  expect(servo_rt.gimbal[0].zero_set && servo_rt.gimbal[0].zero_counts_set &&
+             servo_rt.gimbal[0].zero_counts == 2048.0,
+         "set center stores the midpoint count");
 
   if (g_failed) {
     fprintf(stderr, "%d failed\n", g_failed);

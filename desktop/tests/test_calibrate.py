@@ -26,7 +26,12 @@ def test_set_center_is_only_the_selected_servo():
     sim.armed = True
     sim.send({"cmd": "servo", "gimbal": 2, "op": "set_center"})
     payloads = [json.loads(line) for line in lines if line.startswith("{")]
-    assert payloads[-1]["gimbal"] == 2
-    assert payloads[-1]["station"] == 12
-    assert payloads[-1]["op"] == "set_center"
+    ack = next(item for item in payloads if item.get("op") == "set_center")
+    assert ack["gimbal"] == 2
+    assert ack["station"] == 12
+    readback = next(item for item in payloads if item.get("evt") == "reg_read")
+    assert readback["gimbal"] == 2
+    assert readback["station"] == 12
+    assert readback["reg"] == 257
+    assert readback["values"] == [2048]
     assert all(item.get("gimbal") != 1 for item in payloads if item.get("op") == "set_center")

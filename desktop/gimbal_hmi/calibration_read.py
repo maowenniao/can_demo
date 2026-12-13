@@ -55,7 +55,7 @@ def field_notes() -> list[dict]:
             "key": "zero_counts",
             "title": "θ0 计数",
             "auto": False,
-            "reason": "当前位置只有在摇臂已停在项目零位时才等于 θ0。读到后要再点「用作 θ0」并确认，不会自动覆盖",
+            "reason": "点「用作 θ0」会把当前位置写成舵机中位并读回保存，不会把这次读到的旧计数直接抄进 θ0",
         },
         {
             "key": "counts_per_rev",

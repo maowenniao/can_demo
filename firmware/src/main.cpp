@@ -64,6 +64,8 @@ static void rs485_write(const uint8_t* data, size_t length) {
   Serial1.flush();
 }
 
+static uint32_t g_follow_gap_ms = BOARD_CMD_GAP_MS;
+
 static void finish_transaction() {
   g_busy = false;
   g_from_scan = false;
@@ -71,7 +73,14 @@ static void finish_transaction() {
   g_inflight_station = 0;
   g_rx_open = false;
   g_rx.clear();
-  g_quiet_until = millis() + BOARD_CMD_GAP_MS;
+  g_quiet_until = millis() + g_follow_gap_ms;
+  g_follow_gap_ms = BOARD_CMD_GAP_MS;
+}
+
+static void note_hold(uint32_t hold_ms) {
+  if (hold_ms > g_follow_gap_ms) {
+    g_follow_gap_ms = hold_ms;
+  }
 }
 
 static void remember_read(const std::vector<uint8_t>& request) {
@@ -220,6 +229,7 @@ static void poll_master() {
         Serial.println(step.message.c_str());
       }
       note_calib_home(step);
+      note_hold(step.hold_ms);
       if (step.send) {
         g_queue.push_back(step.frame);
       }
@@ -228,6 +238,7 @@ static void poll_master() {
     } else if (railjob::shared_machine().active()) {
       const railjob::Output step = railjob::shared_machine().on_reply(g_runtime, g_rx);
       apply_job_step(step.message, step.send, step.frame);
+      note_hold(step.hold_ms);
       note_runtime_link(true);
       emit_reg_read(true);
     } else {
@@ -317,6 +328,7 @@ static void service_host_serial() {
           input.servo = static_cast<uint8_t>(setup.servo_station);
           input.dir = result.calib_dir;
           input.speed_rpm = result.calib_speed;
+          input.counts_per_mm = setup.counts_per_mm_set ? setup.counts_per_mm : 0;
           input.servo_zero_set = setup.zero_set;
           input.target_reg_set = setup.target_reg_set;
           input.target_reg = setup.target_reg;
@@ -328,9 +340,17 @@ static void service_host_serial() {
             Serial.println(step.message.c_str());
           }
         }
-        for (const hostcmd::Action& action : result.actions) {
-          if (action.type == hostcmd::kModbus && !action.bytes.empty()) {
-            g_queue.push_back(action.bytes);
+        if (result.front) {
+          for (auto action = result.actions.rbegin(); action != result.actions.rend(); ++action) {
+            if (action->type == hostcmd::kModbus && !action->bytes.empty()) {
+              g_queue.push_front(action->bytes);
+            }
+          }
+        } else {
+          for (const hostcmd::Action& action : result.actions) {
+            if (action.type == hostcmd::kModbus && !action.bytes.empty()) {
+              g_queue.push_back(action.bytes);
+            }
           }
         }
         g_line.clear();

@@ -107,18 +107,27 @@ Result handle_line(Runtime& runtime, const std::string& line) {
     return result;
   }
   if (cmd == "estop") {
+    const bool home_rail = railjob::shared_machine().homing();
+    const int home_gimbal = railjob::shared_machine().gimbal();
+    const bool home_calib = calib::shared_machine().active();
+    const int calib_gimbal = calib::shared_machine().gimbal();
+    railjob::shared_machine().abort();
     for (int i = 0; i < 4; ++i) {
-      if (runtime.stepper_link[i] == kLinkDown) {
-        continue;
-      }
       const uint8_t station = runtime.gimbal[i].stepper_station;
       if (!station_ok(station)) {
         result.json = err("bad_station", "步进站号必须是 1–255，禁止广播 0");
         result.actions.clear();
         return result;
       }
+      const bool this_home = (home_rail && home_gimbal == i + 1) || (home_calib && calib_gimbal == i + 1);
+      if (this_home) {
+        result.actions.push_back(
+            modbus_action(i + 1, station, modbus::write_single(station, 0x0093, 0x0001, kCrc)));
+      }
       result.actions.push_back(
           modbus_action(i + 1, station, modbus::write_single(station, 0x00FC, 0x0001, kCrc)));
+      result.actions.push_back(
+          modbus_action(i + 1, station, modbus::write_single(station, 0x00FB, 0x0001, kCrc)));
       if (runtime.gimbal[i].torque_reg_set && station_ok(runtime.gimbal[i].servo_station) &&
           runtime.servo_link[i] != kLinkDown) {
         const uint8_t servo = static_cast<uint8_t>(runtime.gimbal[i].servo_station);
@@ -131,10 +140,10 @@ Result handle_line(Runtime& runtime, const std::string& line) {
     result.abort_calib = true;
     result.abort_scan = true;
     result.clear_queue = true;
-    railjob::shared_machine().abort();
+    result.front = true;
     result.json =
-        "{\"evt\":\"ack\",\"cmd\":\"estop\",\"ok\":true,\"armed\":false,\"note\":\"在线步进各发一次 "
-        "0xFC；未接入的不进入队列。正在进行的单台校准会停掉\"}";
+        "{\"evt\":\"ack\",\"cmd\":\"estop\",\"ok\":true,\"armed\":false,\"note\":\"每台步进先刹车再清除状态，"
+        "正在回零的先退出回零\"}";
     return result;
   }
   if (cmd == "scan") {
@@ -258,6 +267,30 @@ Result handle_line(Runtime& runtime, const std::string& line) {
       result.json = err("bad_station", "步进站号必须是 1–255，禁止广播 0");
       return result;
     }
+    const std::string op = obj.str("op");
+    if (op == "stop") {
+      const bool this_home =
+          (railjob::shared_machine().homing() && railjob::shared_machine().gimbal() == index + 1) ||
+          (calib::shared_machine().active() && calib::shared_machine().gimbal() == index + 1);
+      if (railjob::shared_machine().active() && railjob::shared_machine().gimbal() == index + 1) {
+        railjob::shared_machine().abort();
+      }
+      if (calib::shared_machine().active() && calib::shared_machine().gimbal() == index + 1) {
+        result.abort_calib = true;
+      }
+      result.clear_queue = true;
+      result.front = true;
+      if (this_home) {
+        result.actions.push_back(
+            modbus_action(index + 1, station, modbus::write_single(station, 0x0093, 0x0001, kCrc)));
+      }
+      result.actions.push_back(
+          modbus_action(index + 1, station, modbus::write_single(station, 0x00FC, 0x0001, kCrc)));
+      result.actions.push_back(
+          modbus_action(index + 1, station, modbus::write_single(station, 0x00FB, 0x0001, kCrc)));
+      result.json = ack_adu("stepper", index + 1, station, "stop", result.actions.back().bytes);
+      return result;
+    }
     if (runtime.scanning) {
       result.json = err("scan_busy", "正在扫描总线，这一笔先不发");
       return result;
@@ -268,7 +301,6 @@ Result handle_line(Runtime& runtime, const std::string& line) {
       result.json = err(block_code.c_str(), block_message.c_str());
       return result;
     }
-    const std::string op = obj.str("op");
     std::vector<uint8_t> frame;
     bool motion = false;
     if (op == "enable") {
@@ -279,16 +311,6 @@ Result handle_line(Runtime& runtime, const std::string& line) {
       }
       frame = modbus::write_single(station, 0x00FA, static_cast<uint16_t>(en), kCrc);
       motion = en == 0;
-    } else if (op == "stop") {
-      frame = modbus::write_single(station, 0x00FC, 0x0001, kCrc);
-      if (calib::shared_machine().active() && calib::shared_machine().gimbal() == index + 1) {
-        result.abort_calib = true;
-        result.clear_queue = true;
-      }
-      if (railjob::shared_machine().active() && railjob::shared_machine().gimbal() == index + 1) {
-        railjob::shared_machine().abort();
-        result.clear_queue = true;
-      }
     } else if (op == "calibrate") {
       if (!runtime.armed) {
         result.json = err("not_armed", "请先解锁");
@@ -407,8 +429,9 @@ Result handle_line(Runtime& runtime, const std::string& line) {
           result.json = err("calib_busy", "正在校准、回零或走到目标，这一笔先不发");
           return result;
         }
+        const double per_mm = runtime.gimbal[index].counts_per_mm_set ? runtime.gimbal[index].counts_per_mm : 0;
         const railjob::Output first = railjob::shared_machine().start_home(
-            index + 1, station, static_cast<uint8_t>(dir), static_cast<uint16_t>(speed));
+            index + 1, station, static_cast<uint8_t>(dir), static_cast<uint16_t>(speed), per_mm);
         result.actions.push_back(modbus_action(index + 1, station, first.frame));
         result.json = ack_adu("stepper", index + 1, station, "home_limit", first.frame);
         return result;
@@ -574,7 +597,7 @@ Result handle_line(Runtime& runtime, const std::string& line) {
         return result;
       }
       have_theta = true;
-    } else if (op != "read" && op != "write" && op != "torque") {
+    } else if (op != "read" && op != "write" && op != "torque" && op != "set_center") {
       result.json = err("bad_op", "不认识的舵机操作");
       return result;
     }
@@ -602,9 +625,16 @@ Result handle_line(Runtime& runtime, const std::string& line) {
         delta = -delta;
       }
       long counts = lround(setup.zero_counts + delta);
-      if (counts < 0 || counts > 65535) {
-        result.json = err("counts_range", "换算后的寄存器值超出 0–65535");
+      const long max_count = setup.counts_per_rev > 1 ? static_cast<long>(setup.counts_per_rev) - 1 : 0;
+      if (counts < 0 || counts > max_count) {
+        std::ostringstream msg;
+        msg << "目标计数 " << counts << " 超出舵机有效范围 0–" << max_count;
+        result.json = err("counts_range", msg.str().c_str());
         return result;
+      }
+      if (setup.torque_reg_set) {
+        result.actions.push_back(modbus_action(
+            index + 1, station, modbus::write_single(station, setup.torque_reg, 1, kCrc)));
       }
       auto frame = modbus::write_single(station, setup.target_reg, static_cast<uint16_t>(counts), kCrc);
       result.actions.push_back(modbus_action(index + 1, station, frame));
@@ -619,16 +649,22 @@ Result handle_line(Runtime& runtime, const std::string& line) {
         result.json = err("not_armed", "请先解锁");
         return result;
       }
-      if (!setup.lock_reg_set || !setup.fault_reset_reg_set) {
-        result.json = err("uncalibrated", "缺少锁标志或故障复位寄存器。请载入 SM2924BLMB 工作参考，不要编造地址");
+      if (!setup.lock_reg_set || !setup.fault_reset_reg_set || !setup.position_reg_set) {
+        result.json = err("uncalibrated", "缺少锁标志、故障复位或当前位置寄存器，不能设中位");
         return result;
       }
       result.actions.push_back(modbus_action(
           index + 1, station, modbus::write_single(station, setup.lock_reg, 0, kCrc)));
       result.actions.push_back(modbus_action(
           index + 1, station, modbus::write_single(station, setup.fault_reset_reg, 4, kCrc)));
+      result.actions.push_back(modbus_action(
+          index + 1, station, modbus::write_single(station, setup.lock_reg, 1, kCrc)));
+      result.actions.push_back(modbus_action(
+          index + 1, station, modbus::read_holding(station, setup.position_reg, 1, kCrc)));
+      setup.zero_counts = setup.counts_per_rev_set ? setup.counts_per_rev / 2.0 : 2048.0;
+      setup.zero_counts_set = true;
       setup.zero_set = true;
-      result.json = ack_adu("servo", index + 1, station, "set_center", result.actions.back().bytes);
+      result.json = ack_adu("servo", index + 1, station, "set_center", result.actions[1].bytes);
       return result;
     }
     if (op == "read") {

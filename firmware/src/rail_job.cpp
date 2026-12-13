@@ -14,10 +14,15 @@ constexpr modbus::CrcOrder kCrc = modbus::kCrcLowFirst;
 constexpr int kModeHome = 1;
 constexpr int kModeMove = 2;
 constexpr int kHomeLimits = 1;
-constexpr int kHomeGo = 2;
-constexpr int kHomePoll = 3;
-constexpr int kHomeZero = 4;
-constexpr int kMoveRead = 5;
+constexpr int kHomeTime = 2;
+constexpr int kHomeGo = 3;
+constexpr int kHomePoll = 4;
+constexpr int kHomeZero = 5;
+constexpr int kHomeLeft = 6;
+constexpr int kHomeRight = 7;
+constexpr int kHomeArm = 8;
+constexpr int kMoveArm = 9;
+constexpr int kMoveRead = 10;
 
 std::vector<uint8_t> home_left(uint8_t station, uint8_t dir, uint16_t speed) {
   const uint32_t rpm = speed;
@@ -46,6 +51,17 @@ std::vector<uint8_t> relative_move(uint8_t station, uint8_t dir, uint8_t acc, ui
       static_cast<uint8_t>(pulses & 0xFF),
   };
   return modbus::write_multiple(station, 0x00F3, data, 8, kCrc);
+}
+
+std::vector<uint8_t> write_i32(uint8_t station, uint16_t reg, int32_t value) {
+  const uint32_t bits = static_cast<uint32_t>(value);
+  const uint8_t data[4] = {
+      static_cast<uint8_t>((bits >> 24) & 0xFF),
+      static_cast<uint8_t>((bits >> 16) & 0xFF),
+      static_cast<uint8_t>((bits >> 8) & 0xFF),
+      static_cast<uint8_t>(bits & 0xFF),
+  };
+  return modbus::write_multiple(station, reg, data, 4, kCrc);
 }
 
 bool status_byte(const std::vector<uint8_t>& frame, uint8_t& status) {
@@ -87,6 +103,25 @@ Machine& shared_machine() {
   return machine;
 }
 
+int32_t homing_timeout_ms(uint16_t speed_rpm, double counts_per_mm) {
+  const double rpm = speed_rpm < 1 ? 1.0 : static_cast<double>(speed_rpm);
+  double mm_per_rev = 30.0;
+  if (counts_per_mm > 0.0) {
+    const double from_counts = 51200.0 / counts_per_mm;
+    if (from_counts > 0.0) {
+      mm_per_rev = from_counts;
+    }
+  }
+  const double ms = (2500.0 / (rpm * mm_per_rev / 60.0)) * 1500.0;
+  if (ms < 90000.0) {
+    return 90000;
+  }
+  if (ms > 300000.0) {
+    return 300000;
+  }
+  return static_cast<int32_t>(std::llround(ms));
+}
+
 void Machine::abort() {
   active_ = false;
   mode_ = 0;
@@ -105,10 +140,13 @@ Output Machine::send_frame(const std::vector<uint8_t>& frame, int phase) {
   out.send = true;
   out.frame = frame;
   phase_ = phase;
+  if (frame.size() > 3 && frame[1] == 0x04 && frame[3] == 0x96) {
+    out.hold_ms = 100;
+  }
   return out;
 }
 
-Output Machine::start_home(int gimbal, uint8_t station, uint8_t home_dir, uint16_t speed_rpm) {
+Output Machine::start_home(int gimbal, uint8_t station, uint8_t home_dir, uint16_t speed_rpm, double counts_per_mm) {
   abort();
   active_ = true;
   mode_ = kModeHome;
@@ -116,6 +154,7 @@ Output Machine::start_home(int gimbal, uint8_t station, uint8_t home_dir, uint16
   station_ = station;
   home_dir_ = home_dir;
   speed_rpm_ = speed_rpm;
+  counts_per_mm_ = counts_per_mm > 0 ? counts_per_mm : (51200.0 / 30.0);
   return send_frame(modbus::write_single(station, 0x0099, 0x0001, kCrc), kHomeLimits);
 }
 
@@ -130,7 +169,7 @@ Output Machine::start_move(int gimbal, uint8_t station, uint8_t acc, uint16_t sp
   speed_rpm_ = speed_rpm;
   mm_ = mm;
   counts_per_mm_ = counts_per_mm;
-  return send_frame(modbus::read_input(station, 0x002A, 2, kCrc), kMoveRead);
+  return send_frame(modbus::write_single(station, 0x0099, 0x0001, kCrc), kMoveArm);
 }
 
 Output Machine::on_timeout() {
@@ -159,6 +198,9 @@ Output Machine::on_reply(hostcmd::Runtime& runtime, const std::vector<uint8_t>& 
   }
   const uint8_t station = station_;
   if (mode_ == kModeHome && phase_ == kHomeLimits) {
+    return send_frame(write_i32(station, 0x0095, homing_timeout_ms(speed_rpm_, counts_per_mm_)), kHomeTime);
+  }
+  if (mode_ == kModeHome && phase_ == kHomeTime) {
     return send_frame(home_left(station, home_dir_, speed_rpm_), kHomeGo);
   }
   if (mode_ == kModeHome && phase_ == kHomeGo) {
@@ -175,12 +217,28 @@ Output Machine::on_reply(hostcmd::Runtime& runtime, const std::vector<uint8_t>& 
     return send_frame(modbus::write_single(station, 0x00F8, 0x0001, kCrc), kHomeZero);
   }
   if (mode_ == kModeHome && phase_ == kHomeZero) {
+    return send_frame(write_i32(station, 0x0090, 0), kHomeLeft);
+  }
+  if (mode_ == kModeHome && phase_ == kHomeLeft) {
+    const int away = home_dir_ ^ 1;
+    long long span = std::llround(2000.0 * counts_per_mm_);
+    if (away != 0) {
+      span = -span;
+    }
+    return send_frame(write_i32(station, 0x0098, static_cast<int32_t>(span)), kHomeRight);
+  }
+  if (mode_ == kModeHome && phase_ == kHomeRight) {
+    return send_frame(modbus::write_single(station, 0x0099, 0x0001, kCrc), kHomeArm);
+  }
+  if (mode_ == kModeHome && phase_ == kHomeArm) {
     if (gimbal_ >= 1 && gimbal_ <= 4) {
       runtime.homed[gimbal_ - 1] = true;
       runtime.home_dir[gimbal_ - 1] = home_dir_;
     }
-    Output out = fail(homed_json(gimbal_, station, home_dir_, true, nullptr));
-    return out;
+    return fail(homed_json(gimbal_, station, home_dir_, true, nullptr));
+  }
+  if (mode_ == kModeMove && phase_ == kMoveArm) {
+    return send_frame(modbus::read_input(station, 0x002A, 2, kCrc), kMoveRead);
   }
   if (mode_ == kModeMove && phase_ == kMoveRead) {
     int32_t raw = 0;

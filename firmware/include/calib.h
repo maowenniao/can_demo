@@ -13,6 +13,7 @@ struct Input {
   uint8_t servo = 0;
   uint8_t dir = 0;
   uint16_t speed_rpm = 0;
+  double counts_per_mm = 0;
   bool servo_zero_set = false;
   bool target_reg_set = false;
   uint16_t target_reg = 0;
@@ -28,6 +29,7 @@ struct Output {
   uint8_t home_dir = 0;
   int homed_gimbal = 0;
   uint8_t homed_station = 0;
+  uint32_t hold_ms = 0;
 };
 
 class Machine {

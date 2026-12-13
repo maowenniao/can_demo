@@ -57,6 +57,8 @@ struct Runtime {
   LinkState servo_link[4] = {kLinkUnknown, kLinkUnknown, kLinkUnknown, kLinkUnknown};
   bool homed[4] = {false, false, false, false};
   uint8_t home_dir[4] = {0, 0, 0, 0};
+  uint8_t stepper_miss[4] = {0, 0, 0, 0};
+  uint8_t servo_miss[4] = {0, 0, 0, 0};
   Runtime();
 };
 
@@ -68,6 +70,7 @@ struct Result {
   bool start_calib = false;
   bool start_scan = false;
   bool abort_scan = false;
+  bool front = false;
   int calib_gimbal = 0;
   uint8_t calib_dir = 0;
   uint16_t calib_speed = 0;

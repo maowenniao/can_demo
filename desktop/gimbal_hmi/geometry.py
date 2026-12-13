@@ -60,6 +60,9 @@ def plan_servo_return_zero(
         return None, "目标寄存器、θ0 计数或每圈计数未配置，不下发"
     if counts < 0 or counts > 65535:
         return None, "换算后的寄存器值超出 0–65535"
+    limited = servo_target_message(counts, float(zero_counts), per_rev)
+    if limited:
+        return None, limited
     return {"theta_deg": 0, "counts": counts, "target_reg": reg}, None
 
 
@@ -73,6 +76,19 @@ def _whole_register(value: float | int | None) -> int | None:
     if not number.is_integer() or not 0 <= number <= 65535:
         return None
     return int(number)
+
+
+def servo_target_message(counts: int, zero_counts: float, counts_per_rev: float) -> str | None:
+    """舵机有效计数是 0 到每圈计数减 1。默认每圈 4096 时上限是 4095。"""
+    limit = int(counts_per_rev) - 1
+    if limit < 0:
+        limit = 0
+    if 0 <= counts <= limit:
+        return None
+    return (
+        f"目标计数 {counts} 超出舵机有效范围 0–{limit}（当前零位 {int(zero_counts)} 靠近上限），"
+        "请到「标定」里切换「舵机运动方向」，或重新机械对中并把零位设在 2048 附近"
+    )
 
 
 def theta_to_counts(

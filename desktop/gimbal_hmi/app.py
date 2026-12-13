@@ -31,7 +31,7 @@ from gimbal_hmi.config_store import (
     save_config,
 )
 from gimbal_hmi.firmware_update import FirmwareUpdateDialog
-from gimbal_hmi.geometry import gap_mm_from_theta, plan_servo_return_zero, theta_deg_from_gap
+from gimbal_hmi.geometry import gap_mm_from_theta, plan_servo_return_zero, servo_target_message, theta_deg_from_gap, theta_to_counts
 from gimbal_hmi.link import SerialLink, SimLink, list_serial_ports
 from gimbal_hmi.presence import SERVO_STATIONS, STEPPER_STATIONS, command_block_reason
 from gimbal_hmi.rail import MOTOR_REVS_PER_SCREW_REV, counts_text_from_inputs, plan_homing_speed, plan_rail_move
@@ -399,6 +399,19 @@ class GimbalCard(ttk.Labelframe):
         if not self.geometry_ok:
             return
         self.app.send_gimbal_config(self.index)
+        try:
+            theta = float(self.theta_var.get())
+            zero = _blank_number(self.cal.zero_counts)
+            per_rev = _blank_number(self.cal.counts_per_rev)
+            if zero is not None and per_rev is not None and float(per_rev) > 0:
+                counts = theta_to_counts(theta, float(zero), float(per_rev), self.cal.clockwise_positive)
+                limited = servo_target_message(counts, float(zero), float(per_rev))
+                if limited:
+                    self.status.set(limited)
+                    return
+        except (TypeError, ValueError) as exc:
+            self.status.set(str(exc))
+            return
         if self.app.link is not None and self.app.armed.get():
             self.app.record_servo(self.index, float(self.theta_var.get()))
         self.app.send(
@@ -583,16 +596,59 @@ class GimbalCard(ttk.Labelframe):
         second = ConfirmDialog.ask(
             self.app,
             "再次确认",
-            "将先把锁标志写 0，再向故障复位写 4。不会写地址 40，也不会带动其它台。",
+            "将先把锁标志写 0，再向故障复位写 4，然后把锁标志写回 1，并读回当前位置。不会写地址 40，也不会带动其它台。",
         )
         if not second:
             return
-        self.app.send_gimbal_config(self.index)
+        self.issue_set_center()
+
+    def issue_set_center(self) -> None:
         if self.app.recorder.recording:
             self.app.script_status.set("设置零位不会写入脚本。")
+        self.app.send_gimbal_config(self.index)
+        self._awaiting_center = True
+        self.status.set("正在把当前位置写成中位，并读回寄存器。")
         self.app.send({"cmd": "servo", "gimbal": self.index + 1, "op": "set_center"})
+
+    def note_center_read(self, event: dict) -> None:
+        if not getattr(self, "_awaiting_center", False) or event.get("evt") != "reg_read" or not event.get("ok"):
+            return
+        try:
+            reg = int(event.get("reg"))
+            values = event.get("values") or []
+            reading = int(values[0])
+        except (TypeError, ValueError, IndexError):
+            return
+        expected_reg = _blank_number(self.cal.position_reg)
+        expected_station = _blank_number(self.cal.servo_station)
+        if expected_station is None:
+            expected_station = 11 + self.index
+        station = event.get("station")
+        if expected_reg is None or reg != int(expected_reg):
+            return
+        if station is not None and int(station) != int(expected_station):
+            return
+        self._awaiting_center = False
+        self.cal.zero_counts = str(reading)
         self.cal.zero_set = True
-        self.status.set(f"{NAMES[self.index]} 已请求把当前位置设为中位。")
+        save_config(self.app.config)
+        self.app.send_gimbal_config(self.index)
+        per_rev = _blank_number(self.cal.counts_per_rev)
+        midpoint = int(round(float(per_rev) / 2)) if per_rev else 2048
+        if abs(reading - midpoint) > 20:
+            self.status.set(
+                f"中位指令已发出，读回当前位置 = {reading}，离 {midpoint} 较远，舵机寄存器可能未生效。"
+            )
+        else:
+            self.status.set(f"中位写入完成，读回当前位置 = {reading}")
+        dialog = getattr(self, "calibration_dialog", None)
+        if dialog is not None:
+            try:
+                if dialog.winfo_exists():
+                    dialog.vars["zero_counts"].set(str(reading))
+                    dialog.read_report.set(self.status.get() + "\n" + notes_text())
+            except tk.TclError:
+                pass
 
     def return_servo_zero(self) -> None:
         planned, reason = plan_servo_return_zero(
@@ -625,6 +681,7 @@ class CalibrationDialog(ttk.Toplevel):
         super().__init__(app)
         self.app = app
         self.card = card
+        self.card.calibration_dialog = self
         self.title(f"{NAMES[card.index]} 标定")
         cal = card.cal
         self.vars = {
@@ -714,7 +771,7 @@ class CalibrationDialog(ttk.Toplevel):
         read_row = ttk.Frame(frame)
         read_row.pack(fill=X, pady=(4, 0))
         ttk.Button(read_row, text="从设备读取", command=self.read_from_device).pack(side=LEFT)
-        self.use_zero_button = ttk.Button(read_row, text="用作 θ0", command=self.use_as_zero, state="disabled")
+        self.use_zero_button = ttk.Button(read_row, text="用作 θ0", command=self.use_as_zero)
         self.use_zero_button.pack(side=LEFT, padx=8)
         self.read_report = tk.StringVar(value="尚未读取。\n" + notes_text())
         ttk.Label(frame, textvariable=self.read_report, wraplength=480, justify="left").pack(anchor="w", pady=6)
@@ -793,6 +850,8 @@ class CalibrationDialog(ttk.Toplevel):
         self._waiting.clear()
         if getattr(self.app, "reg_read_listener", None) is self._on_reg_read:
             self.app.reg_read_listener = None
+        if getattr(self.card, "calibration_dialog", None) is self:
+            self.card.calibration_dialog = None
         self.destroy()
 
     def _read_timeout(self, token: int) -> None:
@@ -899,21 +958,28 @@ class CalibrationDialog(ttk.Toplevel):
         self.read_report.set("\n".join(lines))
 
     def use_as_zero(self) -> None:
-        if self.pending_position is None:
-            self.read_report.set("还没有读到当前位置，不能当作 θ0。\n" + notes_text())
+        if self.app.link is None or not self.app.armed.get():
+            self.read_report.set("请先连接并解锁，再把当前位置写成舵机中位。\n" + notes_text())
             return
         agreed = ConfirmDialog.ask(
             self,
-            "用作 θ0",
-            "确认摇臂已经停在项目零位？只有这时，读到的当前位置才能填入 θ0。"
-            "点确定只填入这一格，还不会写入配置，需要再点保存。",
+            "用作零位",
+            "将把这一台舵机的当前位置写成中位：锁标志写 0，故障复位写 4，再把锁标志写回 1，并读回当前位置。"
+            "读回的计数会写入 θ0 并保存。",
         )
         if not agreed:
             return
-        self.vars["zero_counts"].set(str(self.pending_position))
-        self.read_report.set(
-            f"已把当前位置 {self.pending_position} 填入 θ0。尚未保存。\n" + notes_text()
-        )
+        for key in (
+            "servo_station",
+            "counts_per_rev",
+            "position_reg",
+            "lock_reg",
+            "fault_reset_reg",
+            "target_reg",
+            "torque_reg",
+        ):
+            setattr(self.card.cal, key, self.vars[key].get())
+        self.card.issue_set_center()
 
     def apply_position_as_zero(self) -> None:
         """测试用：确认之后才会走的那一步。"""
@@ -1415,6 +1481,7 @@ class GimbalApp(ttk.Window):
         self._observe_devices(text)
         self._observe_reg_read(text)
         self._observe_motion(text)
+        self._observe_center(text)
         self._observe_firmware(text)
         self._feed_player(text)
         if "请先设置零位" in text or "只校准这一台" in text:
@@ -1464,6 +1531,19 @@ class GimbalApp(ttk.Window):
             card.apply_homed(event)
         elif event.get("evt") == "rail_move":
             card.apply_rail_move(event)
+
+    def _observe_center(self, text: str) -> None:
+        raw = text.strip()
+        if raw.startswith(">> ") or not raw.startswith("{"):
+            return
+        try:
+            event = json.loads(raw)
+        except json.JSONDecodeError:
+            return
+        if not isinstance(event, dict) or event.get("evt") != "reg_read":
+            return
+        for card in getattr(self, "cards", []):
+            card.note_center_read(event)
 
     def _observe_firmware(self, text: str) -> None:
         raw = text.strip()
@@ -1615,7 +1695,15 @@ class GimbalApp(ttk.Window):
 
     def send(self, payload: dict) -> None:
         gimbal = payload.get("gimbal")
-        if payload.get("cmd") in {"stepper", "servo"} and isinstance(gimbal, int) and 1 <= gimbal <= 4:
+        urgent = payload.get("cmd") == "estop" or (
+            payload.get("cmd") == "stepper" and payload.get("op") == "stop"
+        )
+        if (
+            not urgent
+            and payload.get("cmd") in {"stepper", "servo"}
+            and isinstance(gimbal, int)
+            and 1 <= gimbal <= 4
+        ):
             reason = command_block_reason(gimbal, self.cards[gimbal - 1].platform_state)
             if reason:
                 self._write_log(reason)
