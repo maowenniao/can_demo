@@ -340,6 +340,51 @@ def test_script_servo_move_writes_speed_register_first():
     assert [item["op"] for item in only] == ["angle"]
 
 
+def test_repeated_moves_keep_only_the_latest_pending_before_home():
+    script = parse_script("gscr 1\nMOVE G1 rail=10\nMOVE G1 rail=30\nHOME G1\n")
+    player = Player()
+    assert player.begin(script, _facts(), connected=True, armed=True, loops=1)
+    sent = []
+    for mark in range(6):
+        sent.extend(player.pump(mark))
+        if player._holding:
+            break
+    assert [item.get("op") for item in sent] == ["abs_mm", "abs_mm", "home_limit", "read_home_status"]
+    assert all(item.get("op") != "read_arrived" for item in sent)
+    assert [item.kind for item in player._pending] == ["home"]
+    assert player._idle_deadline is not None
+    assert player._idle_deadline >= 120_000
+    assert player._idle_deadline - 3 >= HOME_IDLE_FLOOR_MS
+
+
+def test_repeated_servo_moves_keep_the_latest_target():
+    script = parse_script("gscr 1\nMOVE G1 servo=10\nMOVE G1 servo=20\n")
+    player = Player()
+    assert player.begin(script, _facts(), connected=True, armed=True, loops=1)
+    player.pump(0)
+    player.pump(1)
+    sent = player.pump(2)
+    assert sent[0]["op"] == "read"
+    assert len(player._pending) == 1
+    assert player._pending[0].kind == "servo"
+    assert player._pending[0].expected_counts == theta_to_counts(20, 1000, 4096)
+
+
+def test_early_homed_clears_the_pending_home_before_it_is_polled():
+    script = parse_script("gscr 1\nMOVE G1 servo=10\nHOME G1\nWAIT 1000\n")
+    player = Player()
+    assert player.begin(script, _facts(), connected=True, armed=True, loops=1)
+    assert player.pump(0)[0]["op"] == "angle"
+    assert player.pump(1)[0]["op"] == "home_limit"
+    assert player.pump(2) == []
+    player.feed({"evt": "homed", "ok": True, "gimbal": 1})
+    assert all(item.kind != "home" for item in player._pending)
+    sent = player.pump(1002)
+    assert sent[0]["op"] == "read"
+    assert all(item.get("op") != "read_home_status" for item in sent)
+    assert all(item.get("op") != "read_arrived" for item in sent)
+
+
 def test_reject_does_not_skip_the_line():
     script = parse_script("gscr 1\nMOVE G1 rail=1\nMOVE G3 rail=1\n")
     player = Player()

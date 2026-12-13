@@ -557,6 +557,7 @@ class Player:
             self._clear_poll()
             self.message = str(event.get("msg") or event.get("code") or "指令被拒绝")
             return
+        self._complete_early_home(event)
         if self._inflight is None or not self._is_poll_reply(event, self._inflight):
             return
         pending = self._inflight
@@ -664,7 +665,7 @@ class Player:
                         "speed_rpm": 0 if planned is None else planned["speed_rpm"],
                     }
                 )
-                self._pending.append(Pending(index, "home", issued_ms=self._now))
+                self._replace_pending(index, {"rail", "home"}, Pending(index, "home", issued_ms=self._now))
                 facts.rail_homed = True
             elif instr.kind == "STOP":
                 commands.extend(self._stop_commands(index))
@@ -683,8 +684,10 @@ class Player:
                         }
                     )
                     previous = 0.0 if facts.last_rail_mm is None else float(facts.last_rail_mm)
-                    self._pending.append(
-                        Pending(index, "rail", issued_ms=self._now, travel_mm=abs(float(instr.rail) - previous))
+                    self._replace_pending(
+                        index,
+                        {"rail", "home"},
+                        Pending(index, "rail", issued_ms=self._now, travel_mm=abs(float(instr.rail) - previous)),
                     )
                     facts.last_rail_mm = instr.rail
                 if instr.servo is not None:
@@ -712,11 +715,36 @@ class Player:
                             "theta_deg": instr.servo,
                         }
                     )
-                    self._pending.append(
-                        Pending(index, "servo", expected_counts=counts, issued_ms=self._now)
+                    self._replace_pending(
+                        index,
+                        {"servo"},
+                        Pending(index, "servo", expected_counts=counts, issued_ms=self._now),
                     )
                     facts.last_servo_deg = instr.servo
         return commands
+
+    def _replace_pending(self, index: int, kinds: set[str], fresh: Pending) -> None:
+        removed = [item for item in self._pending if item.gimbal == index and item.kind in kinds]
+        self._pending = [item for item in self._pending if not (item.gimbal == index and item.kind in kinds)]
+        if self._inflight is not None and any(item is self._inflight for item in removed):
+            self._inflight = None
+            self._inflight_since = None
+        self._pending.append(fresh)
+
+    def _complete_early_home(self, event: dict) -> None:
+        if event.get("evt") != "homed" or event.get("ok") is not True:
+            return
+        gimbal = event.get("gimbal")
+        if not isinstance(gimbal, int) or not 1 <= gimbal <= 4:
+            return
+        index = gimbal - 1
+        removed = [item for item in self._pending if item.gimbal == index and item.kind == "home"]
+        if not removed:
+            return
+        self._pending = [item for item in self._pending if not (item.gimbal == index and item.kind == "home")]
+        if self._inflight is not None and any(item is self._inflight for item in removed):
+            self._inflight = None
+            self._inflight_since = None
 
     def _poll_command(self, pending: Pending) -> dict:
         if pending.kind == "home":
