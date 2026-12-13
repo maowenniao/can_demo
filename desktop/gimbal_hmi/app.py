@@ -57,6 +57,8 @@ STEPPER_BG = "#1d4e89"
 SERVO_MEMORY_KEYS = ("target_reg", "torque_reg", "speed_reg", "position_reg", "lock_reg", "fault_reset_reg")
 LIMIT_LAMP_COLORS = {"inactive": "#6b7280", "standby": "#166534", "active": "#ea580c"}
 LIMIT_NOTE = "按回零/位置推算（PD57S1 协议无硬件限位电平寄存器）"
+SERVO_SPEED_HINT = "寄存器 131（50步/秒≈0.732RPM）：10 慢(90°约2s) · 30 中慢 · 50 中 · 100 快 · 0 最大 · 留空不改"
+SERVO_SPEED_DIALOG_HINT = "50步/秒，例: 10慢/30中慢/50中/100快/0最大"
 STEPPER_FG = "#e7f1ff"
 SERVO_BG = "#e09a2b"
 SERVO_FG = "#2b1d08"
@@ -207,12 +209,18 @@ class GimbalCard(ttk.Labelframe):
         speed_entry = ttk.Entry(speed_row, textvariable=self.servo_speed_var, width=8)
         speed_entry.pack(side=LEFT, padx=4)
         self.motion_entries.append(speed_entry)
-        tk.Label(
-            speed_row,
-            text="寄存器 131。0=最大速度，留空不下发",
+        self.servo_speed_hint = tk.Label(
+            servo,
+            text=SERVO_SPEED_HINT,
+            justify="left",
+            anchor="w",
             bg=SERVO_BG,
             fg=SERVO_FG,
-        ).pack(side=LEFT)
+            font=(self.app.font[0], 9),
+            wraplength=420,
+        )
+        self.servo_speed_hint.pack(anchor="w", fill=X, pady=(2, 0))
+        servo.bind("<Configure>", self._fit_servo_speed_hint, add="+")
         self._prominent_button(servo, "下发距离模式", self.send_distance, "#fff4e0", "#3d2a12")
         self._prominent_button(servo, "回零位", self.return_servo_zero, "#f3d7a1", "#3d2a12")
 
@@ -400,6 +408,12 @@ class GimbalCard(ttk.Labelframe):
         self.hint_label.configure(wraplength=width)
         if hasattr(self, "rail_label"):
             self.rail_label.configure(wraplength=width)
+
+    def _fit_servo_speed_hint(self, _event=None) -> None:
+        if not hasattr(self, "servo_speed_hint"):
+            return
+        width = max(220, self.servo_speed_hint.master.winfo_width() - 20)
+        self.servo_speed_hint.configure(wraplength=width)
 
     def _fit_status(self, _event=None) -> None:
         width = max(240, self.winfo_width() - 24)
@@ -928,6 +942,17 @@ class CalibrationDialog(ttk.Toplevel):
         ):
             self._row(servo, label, key, SERVO_BG, SERVO_FG, memory=True)
             self.vars[key].trace_add("write", lambda *_args, name=key: self.memory_vars[name].set("—"))
+            if key == "speed_reg":
+                tk.Label(
+                    servo,
+                    text=SERVO_SPEED_DIALOG_HINT,
+                    bg=SERVO_BG,
+                    fg=SERVO_FG,
+                    justify="left",
+                    anchor="w",
+                    wraplength=440,
+                    font=(self.app.font[0], 9),
+                ).pack(anchor="w", pady=(0, 2))
         direction_row = tk.Frame(servo, bg=SERVO_BG)
         direction_row.pack(fill=X, pady=2)
         tk.Label(direction_row, text="舵机运动方向", width=16, anchor="w", bg=SERVO_BG, fg=SERVO_FG).pack(side=LEFT)

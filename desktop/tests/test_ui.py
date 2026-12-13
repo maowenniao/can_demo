@@ -6,7 +6,14 @@ _config_path = Path("/tmp/gimbal-hmi-test-config.json")
 os.environ["GIMBAL_CONFIG_PATH"] = str(_config_path)
 _config_path.unlink(missing_ok=True)
 
-from gimbal_hmi.app import STEPPER_BG, CalibrationDialog, ConfirmDialog, GimbalApp
+from gimbal_hmi.app import (
+    SERVO_SPEED_DIALOG_HINT,
+    SERVO_SPEED_HINT,
+    STEPPER_BG,
+    CalibrationDialog,
+    ConfirmDialog,
+    GimbalApp,
+)
 from gimbal_hmi.presence import build_devices_event
 
 
@@ -89,6 +96,9 @@ def test_cards_separate_motors_and_keep_status_visible():
             assert card.acc_var.get() == "20"
             assert card.mm_s_var.get() == "100"
             assert card.servo_speed_var.get() == ""
+            assert SERVO_SPEED_HINT in text
+            assert "10 慢" in text
+            assert "留空不改" in text
             assert card.hint_label.cget("text").endswith("加减速度必须是 1–200。")
             bottom = card.status_label.winfo_rooty() + card.status_label.winfo_height()
             window_bottom = app.winfo_rooty() + app.winfo_height()
@@ -99,6 +109,9 @@ def test_cards_separate_motors_and_keep_status_visible():
         body = "\n".join(_texts(dialog))
         assert "直线导轨 / 步进" in body
         assert "摇臂 / 舵机" in body
+        assert SERVO_SPEED_DIALOG_HINT in body
+        assert "10慢" in body
+        assert "0最大" in body
         assert dialog.vars["lead_mm"].get() == "75"
         assert dialog.vars["pulses_per_rev"].get() == "51200"
         assert dialog.vars["reduction_ratio"].get() == "2.5"
