@@ -25,4 +25,12 @@ Set-Content -Path "gimbal_hmi\_build_info.py" -Value $info -Encoding utf8
 python -m PyInstaller --noconfirm --clean gimbal_hmi.spec
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+$smoke = Start-Process -FilePath ".\dist\GimbalHMI.exe" -ArgumentList "--smoke-test" -Wait -PassThru -NoNewWindow
+if ($smoke.ExitCode -ne 0) {
+    if (Test-Path ".\dist\GimbalHMI-smoke.log") { Get-Content ".\dist\GimbalHMI-smoke.log" }
+    exit $smoke.ExitCode
+}
+$esptool = Start-Process -FilePath ".\dist\GimbalHMI.exe" -ArgumentList "--esptool-child","version" -Wait -PassThru -NoNewWindow
+if ($esptool.ExitCode -ne 0) { exit $esptool.ExitCode }
+
 Write-Host "已生成 dist\GimbalHMI.exe"

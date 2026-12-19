@@ -45,6 +45,20 @@ jobs:
         working-directory: desktop
         run: python -m PyInstaller --noconfirm --clean gimbal_hmi.spec
 
+      - name: Smoke test exe
+        working-directory: desktop
+        shell: pwsh
+        run: |
+          $smoke = Start-Process -FilePath ".\dist\GimbalHMI.exe" -ArgumentList "--smoke-test" -Wait -PassThru -NoNewWindow
+          if ($smoke.ExitCode -ne 0) {
+            if (Test-Path ".\dist\GimbalHMI-smoke.log") { Get-Content ".\dist\GimbalHMI-smoke.log" }
+            throw "GimbalHMI.exe --smoke-test failed with exit $($smoke.ExitCode)"
+          }
+          $esptool = Start-Process -FilePath ".\dist\GimbalHMI.exe" -ArgumentList "--esptool-child","version" -Wait -PassThru -NoNewWindow
+          if ($esptool.ExitCode -ne 0) {
+            throw "GimbalHMI.exe --esptool-child version failed with exit $($esptool.ExitCode)"
+          }
+
       - name: Version manifest
         working-directory: desktop
         env:

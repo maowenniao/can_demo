@@ -15,7 +15,7 @@ from gimbal_hmi.software_update import (
     windows_replace_script,
 )
 from gimbal_hmi.version import current_release
-from run_hmi import ESPTOOL_CHILD, dispatch
+from run_hmi import ESPTOOL_CHILD, SMOKE_TEST, dispatch, run_smoke_test
 
 
 def _manifest_payload(blobs: dict[str, bytes]) -> dict:
@@ -132,7 +132,19 @@ def test_frozen_esptool_uses_child_flag_instead_of_relaunching_the_gui(monkeypat
     assert "-m" not in argv[:4]
     assert argv[2] == "--chip"
     assert dispatch(["GimbalHMI.exe", ESPTOOL_CHILD, "--chip", "esp32s3"]) == "esptool"
+    assert dispatch(["GimbalHMI.exe", SMOKE_TEST]) == "smoke"
     assert dispatch(["GimbalHMI.exe"]) == "gui"
+
+
+def test_packaging_keeps_pillow_for_ttkbootstrap():
+    spec = Path("gimbal_hmi.spec").read_text(encoding="utf-8")
+    assert '"PIL"' not in spec.split("excludes=", 1)[1]
+    assert "collect_dynamic_libs(\"PIL\")" in spec
+    assert "pillow>=10.0" in Path("requirements.txt").read_text(encoding="utf-8")
+
+
+def test_smoke_test_opens_the_main_window_and_exits_cleanly():
+    assert run_smoke_test() == 0
 
 
 def test_config_path_ignores_pyinstaller_temp_dir(monkeypatch, tmp_path):

@@ -1,5 +1,6 @@
 # 2.x 会在 Windows 自带的 Tcl 里调用尚未加载的 ::msgcat::mcmset，界面起不来。
 ttkbootstrap>=1.10,<2
+pillow>=10.0
 pyserial>=3.5
 certifi>=2024.0
 esptool>=4.7
