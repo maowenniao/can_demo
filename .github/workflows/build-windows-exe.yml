@@ -2,6 +2,9 @@ name: Build Windows exe
 
 on:
   workflow_dispatch:
+  push:
+    tags:
+      - "desktop-build-*"
 
 permissions:
   contents: write
