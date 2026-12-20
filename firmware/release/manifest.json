@@ -1,7 +1,7 @@
 {
-  "firmware_commit": "452a2f4cd943cdaf0cd16d2950565acf999f6284",
-  "version": "2026.12.13.2",
-  "notes": "急停不再给扫描后已确认离线的步进发 0xFC/0xFB，避免空等无应答。hello 和 ping 的 fw_version、fw_commit 仍是带引号的 JSON 字符串。",
+  "firmware_commit": "55f31c03d7df2e5c3ddc48897fe40921bb079818",
+  "version": "2026.12.20.1",
+  "notes": "回零、校准和主站收发会核对站号、功能码和 CRC。坏帧最多重试 3 次。发送前清掉残留字节，发送不完整就取消本次事务。总线队列满时拒绝普通指令，急停和停止仍可插到队首。",
   "chip": "esp32s3",
   "baud": 460800,
   "flash_mode": "dio",
@@ -23,8 +23,8 @@
     {
       "name": "firmware.bin",
       "offset": "0x10000",
-      "size": 603664,
-      "sha256": "ee257a02b4d4e7b6769ddec14d8337e7c80df486cc9148771a3b61d3596d31eb"
+      "size": 606352,
+      "sha256": "f0d9f36b9896d8c9571d2ee0b5fdc489c506c5066d1911eb173bca258e9d74c4"
     }
   ]
 }
