@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import math
+import queue
 import threading
 import time
 import tkinter as tk
@@ -64,6 +65,9 @@ STEPPER_BG = "#1d4e89"
 SERVO_MEMORY_KEYS = ("target_reg", "torque_reg", "speed_reg", "position_reg", "lock_reg", "fault_reset_reg")
 LIMIT_LAMP_COLORS = {"inactive": "#6b7280", "standby": "#166534", "active": "#ea580c"}
 LIMIT_NOTE = "按回零/位置推算（PD57S1 协议无硬件限位电平寄存器）"
+LOG_LINE_MAX = 2500
+LOG_LINE_KEEP = 2000
+UI_QUEUE_MS = 20
 SERVO_SPEED_HINT = "寄存器 131（50步/秒≈0.732RPM）：10 慢(90°约2s) · 30 中慢 · 50 中 · 100 快 · 0 最大 · 留空不改"
 SERVO_SPEED_DIALOG_HINT = "50步/秒，例: 10慢/30中慢/50中/100快/0最大"
 STEPPER_FG = "#e7f1ff"
@@ -1612,8 +1616,11 @@ class GimbalApp(ttk.Window):
         self._fw_reported = False
         self.device_fw_version = ""
         self.device_fw_commit = ""
+        self._ui_queue: queue.Queue = queue.Queue()
+        self._ui_closed = False
         self._build()
         self.after(80, self._script_tick)
+        self.after(UI_QUEUE_MS, self._poll_ui_queue)
 
     def _build(self) -> None:
         banner = ttk.Frame(self, padding=(12, 8))
@@ -2109,9 +2116,38 @@ class GimbalApp(ttk.Window):
         if ports and not self.port_var.get():
             self.port_var.set(ports[0])
 
+    def _post_ui(self, fn) -> None:
+        if not self._ui_closed:
+            self._ui_queue.put(fn)
+
+    def _poll_ui_queue(self) -> None:
+        if self._ui_closed:
+            return
+        try:
+            while True:
+                fn = self._ui_queue.get_nowait()
+                try:
+                    fn()
+                except tk.TclError:
+                    return
+        except queue.Empty:
+            pass
+        if self._ui_closed:
+            return
+        try:
+            self.after(UI_QUEUE_MS, self._poll_ui_queue)
+        except tk.TclError:
+            self._ui_closed = True
+
     def _write_log(self, text: str) -> None:
         widget = getattr(self.log, "text", self.log)
         widget.insert(END, text + "\n")
+        try:
+            last_line = int(float(widget.index("end-1c").split(".")[0]))
+            if last_line > LOG_LINE_MAX:
+                widget.delete("1.0", f"{last_line - LOG_LINE_KEEP}.0")
+        except (tk.TclError, ValueError):
+            pass
         widget.see(END)
         self._observe_bus(text)
         self._observe_devices(text)
@@ -2147,7 +2183,7 @@ class GimbalApp(ttk.Window):
         if threading.current_thread() is threading.main_thread():
             self._write_log(text)
         else:
-            self.after(0, lambda value=text: self._write_log(value))
+            self._post_ui(lambda value=text: self._write_log(value))
 
     def _observe_bus(self, text: str) -> None:
         raw = text.strip()
@@ -2471,9 +2507,9 @@ class GimbalApp(ttk.Window):
                 link = SerialLink(self.on_line)
                 link.open(port, baud)
             except Exception as exc:  # noqa: BLE001 - port open can fail or stall
-                self.after(0, lambda error=exc, mark=token: self._connect_failed(mark, error))
+                self._post_ui(lambda error=exc, mark=token: self._connect_failed(mark, error))
                 return
-            self.after(0, lambda opened=link, mark=token, name=port: self._connect_ready(mark, opened, name))
+            self._post_ui(lambda opened=link, mark=token, name=port: self._connect_ready(mark, opened, name))
 
         threading.Thread(target=work, name="gimbal-serial-open", daemon=True).start()
 
@@ -2573,6 +2609,7 @@ class GimbalApp(ttk.Window):
             self._cancel_scan_watch()
         if self.link is not None:
             self.link.close()
+        self._ui_closed = True
         super().destroy()
 
 

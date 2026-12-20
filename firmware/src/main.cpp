@@ -17,12 +17,14 @@ static hostcmd::Runtime g_runtime;
 static busscan::Scanner g_scan;
 static std::string g_line;
 static std::deque<std::vector<uint8_t>> g_queue;
+constexpr size_t kQueueMax = 64;
 static bool g_busy = false;
 static bool g_from_scan = false;
 static bool g_read_pending = false;
 static uint8_t g_read_fc = 0;
 static uint16_t g_read_reg = 0;
 static uint8_t g_inflight_station = 0;
+static uint8_t g_expect_fc = 0;
 static uint32_t g_tx_ms = 0;
 static uint32_t g_rx_ms = 0;
 static uint32_t g_quiet_until = 0;
@@ -41,7 +43,26 @@ static void emit_hex_event(const char* evt, const uint8_t* data, size_t length) 
 
 static void service_host_serial();
 
-static void rs485_write(const uint8_t* data, size_t length) {
+static void drain_rs485() {
+  while (Serial1.available() > 0) {
+    Serial1.read();
+  }
+  g_rx.clear();
+  g_rx_open = false;
+}
+
+static bool reply_matches_request(const std::vector<uint8_t>& frame) {
+  if (frame.size() < 5 || frame[0] != g_inflight_station) {
+    return false;
+  }
+  if (!modbus::crc_ok(frame.data(), frame.size(), modbus::kCrcLowFirst)) {
+    return false;
+  }
+  const uint8_t function = frame[1];
+  return function == g_expect_fc || function == static_cast<uint8_t>(g_expect_fc | 0x80);
+}
+
+static bool rs485_write(const uint8_t* data, size_t length) {
   // 发送期间继续读 USB，避免 Serial1.flush 堵住时把 CDC 接收缓冲挤满。
   size_t sent = 0;
   const uint32_t start = millis();
@@ -53,6 +74,9 @@ static void rs485_write(const uint8_t* data, size_t length) {
       delay(0);
     }
   }
+  if (sent < length) {
+    return false;
+  }
   const uint32_t wait_tx = millis();
   while (static_cast<uint32_t>(millis() - wait_tx) < 4) {
     service_host_serial();
@@ -62,6 +86,7 @@ static void rs485_write(const uint8_t* data, size_t length) {
     delay(0);
   }
   Serial1.flush();
+  return true;
 }
 
 static uint32_t g_follow_gap_ms = BOARD_CMD_GAP_MS;
@@ -71,6 +96,7 @@ static void finish_transaction() {
   g_from_scan = false;
   g_read_pending = false;
   g_inflight_station = 0;
+  g_expect_fc = 0;
   g_rx_open = false;
   g_rx.clear();
   g_quiet_until = millis() + g_follow_gap_ms;
@@ -134,11 +160,32 @@ static void emit_scan_event() {
   }
 }
 
+static void fail_incomplete_send() {
+  if (railjob::shared_machine().active()) {
+    const railjob::Output step = railjob::shared_machine().on_timeout();
+    if (!step.message.empty()) {
+      Serial.println(step.message.c_str());
+    }
+  } else if (calib::shared_machine().active()) {
+    const calib::Output step = calib::shared_machine().on_timeout();
+    if (!step.message.empty()) {
+      Serial.println(step.message.c_str());
+    }
+  }
+  Serial.println("{\"evt\":\"err\",\"code\":\"rs485_send\",\"msg\":\"这一帧没有完整发出，本次事务已取消\"}");
+  finish_transaction();
+}
+
 static void begin_request(const std::vector<uint8_t>& request, bool from_scan) {
-  rs485_write(request.data(), request.size());
+  drain_rs485();
+  if (!rs485_write(request.data(), request.size())) {
+    fail_incomplete_send();
+    return;
+  }
   g_busy = true;
   g_from_scan = from_scan;
   g_inflight_station = request.empty() ? 0 : request[0];
+  g_expect_fc = request.size() > 1 ? request[1] : 0;
   if (from_scan) {
     g_read_pending = false;
   } else {
@@ -218,6 +265,12 @@ static void poll_master() {
   }
   if (g_rx_open && static_cast<uint32_t>(millis() - g_rx_ms) >= BOARD_CMD_GAP_MS) {
     emit_hex_event("modbus_rx", g_rx.data(), g_rx.size());
+    if (!reply_matches_request(g_rx)) {
+      // 站号、功能码或 CRC 对不上当前请求。丢掉这一帧，继续等到超时，避免迟到应答串台。
+      g_rx.clear();
+      g_rx_open = false;
+      return;
+    }
     if (g_from_scan) {
       if (g_scan.waiting()) {
         g_scan.on_reply(g_runtime, g_rx);
@@ -301,6 +354,14 @@ static void service_host_serial() {
     char ch = static_cast<char>(Serial.read());
     if (ch == '\n' || ch == '\r') {
       if (!g_line.empty()) {
+        const bool urgent = g_line.find("\"estop\"") != std::string::npos ||
+                            g_line.find("\"op\":\"stop\"") != std::string::npos ||
+                            g_line.find("\"op\": \"stop\"") != std::string::npos;
+        if (!urgent && g_queue.size() >= kQueueMax) {
+          Serial.println("{\"evt\":\"err\",\"code\":\"bus_busy\",\"msg\":\"总线发送队列已满，这一笔先不发\"}");
+          g_line.clear();
+          continue;
+        }
         hostcmd::Result result = hostcmd::handle_line(g_runtime, g_line);
         Serial.println(result.json.c_str());
         if (result.abort_calib) {

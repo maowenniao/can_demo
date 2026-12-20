@@ -7,6 +7,8 @@ os.environ["GIMBAL_CONFIG_PATH"] = str(_config_path)
 _config_path.unlink(missing_ok=True)
 
 from gimbal_hmi.app import (
+    LOG_LINE_KEEP,
+    LOG_LINE_MAX,
     SERVO_SPEED_DIALOG_HINT,
     SERVO_SPEED_HINT,
     STEPPER_BG,
@@ -387,5 +389,19 @@ def test_use_as_zero_writes_center_instead_of_copying_the_old_count(monkeypatch)
         assert "中位写入完成，读回当前位置 = 2048" in dialog.read_report.get()
         assert "3739" not in dialog.vars["zero_counts"].get()
         dialog.destroy()
+    finally:
+        app.destroy()
+
+
+def test_log_keeps_only_the_recent_lines():
+    app = GimbalApp()
+    try:
+        for index in range(LOG_LINE_MAX + 40):
+            app._write_log(f"line-{index}")
+        text = app.log.text.get("1.0", "end")
+        lines = [line for line in text.splitlines() if line]
+        assert len(lines) <= LOG_LINE_MAX
+        assert f"line-{LOG_LINE_MAX + 39}" in text
+        assert "line-0" not in text
     finally:
         app.destroy()

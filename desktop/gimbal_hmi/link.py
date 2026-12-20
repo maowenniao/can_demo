@@ -19,6 +19,7 @@ from gimbal_hmi.presence import event_for_online_platforms
 READ_TIMEOUT_S = 0.2
 WRITE_TIMEOUT_S = 1.0
 SEND_QUEUE_MAX = 32
+RX_BUFFER_MAX = 65536
 THREAD_JOIN_S = 0.3
 # ESP32-S3 Arduino USB-CDC 默认接收缓冲大约 256 字节。已烧录的固件在 loop() 里
 # 才从 Serial 逐字节读走，来不及消化连在一起的多行 JSON。每行留出余量，并在写线程里隔开。
@@ -76,6 +77,7 @@ class SerialLink:
         self._ser: serial.Serial | None = None
         self._stop = threading.Event()
         self._out: queue.Queue[bytes | None] = queue.Queue(maxsize=SEND_QUEUE_MAX)
+        self._out_lock = threading.Lock()
         self._reader: threading.Thread | None = None
         self._writer: threading.Thread | None = None
         self._rx_lines = 0
@@ -138,11 +140,14 @@ class SerialLink:
         if not self.connected:
             raise RuntimeError("串口未连接")
         data_lines = [(line + "\n").encode("utf-8") for line in encode_host_lines(payload)]
-        try:
-            for data in data_lines:
-                self._out.put_nowait(data)
-        except queue.Full as exc:
-            raise RuntimeError(QUEUE_FULL_MSG) from exc
+        with self._out_lock:
+            if self._out.maxsize and self._out.qsize() + len(data_lines) > self._out.maxsize:
+                raise RuntimeError(QUEUE_FULL_MSG)
+            try:
+                for data in data_lines:
+                    self._out.put_nowait(data)
+            except queue.Full as exc:
+                raise RuntimeError(QUEUE_FULL_MSG) from exc
 
     def _writer_loop(self) -> None:
         while not self._stop.is_set():
@@ -199,6 +204,10 @@ class SerialLink:
             if not chunk:
                 continue
             buffer += chunk
+            if b"\n" not in buffer and len(buffer) > RX_BUFFER_MAX:
+                buffer = b""
+                self._report("rx_overflow", "串口收到过长且没有换行的数据，已丢弃。")
+                continue
             while b"\n" in buffer:
                 line, buffer = buffer.split(b"\n", 1)
                 text = line.decode("utf-8", errors="replace").strip()
@@ -206,6 +215,9 @@ class SerialLink:
                     with self._rx_lock:
                         self._rx_lines += 1
                     self._on_line(text)
+            if len(buffer) > RX_BUFFER_MAX:
+                buffer = b""
+                self._report("rx_overflow", "串口收到过长且没有换行的数据，已丢弃。")
 
     def _report(self, code: str, message: str) -> None:
         self._on_line(json.dumps({"evt": "err", "code": code, "msg": message}, ensure_ascii=False))

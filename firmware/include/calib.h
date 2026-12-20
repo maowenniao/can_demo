@@ -51,6 +51,8 @@ class Machine {
   Input input_{};
   int phase_ = 0;
   int backoff_steps_ = 0;
+  int bad_replies_ = 0;
+  std::vector<uint8_t> last_frame_;
 };
 
 Machine& shared_machine();

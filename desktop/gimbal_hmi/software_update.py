@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import queue
 import subprocess
 import sys
 import tempfile
@@ -160,7 +161,6 @@ def download_verified(
         raise AppUpdateError(f"连不上 GitHub（{exc}）。") from exc
     except TypeError:
         response = opener(request, timeout=timeout)
-    chunks: list[bytes] = []
     total_header = None
     if hasattr(response, "headers") and response.headers is not None:
         length = response.headers.get("Content-Length")
@@ -170,22 +170,33 @@ def download_verified(
     body = response
     if hasattr(response, "__enter__"):
         body = response.__enter__()
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    hasher = hashlib.sha256()
+    fd, tmp_name = tempfile.mkstemp(prefix=dest.name + ".", suffix=".part", dir=str(dest.parent))
     try:
-        while True:
-            block = body.read(64 * 1024)
-            if not block:
-                break
-            chunks.append(block)
-            downloaded += len(block)
-            if on_progress:
-                on_progress(downloaded, total_header)
+        with os.fdopen(fd, "wb") as tmp:
+            while True:
+                block = body.read(64 * 1024)
+                if not block:
+                    break
+                hasher.update(block)
+                tmp.write(block)
+                downloaded += len(block)
+                if on_progress:
+                    on_progress(downloaded, total_header)
+        digest = hasher.hexdigest()
+        if digest.lower() != expected_sha256.strip().lower():
+            raise AppUpdateError("下载的 GimbalHMI.exe 校验和不匹配，已丢弃。")
+        os.replace(tmp_name, dest)
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
     finally:
         if hasattr(response, "__exit__"):
             response.__exit__(None, None, None)
-    data = b"".join(chunks)
-    verify_sha256(data, expected_sha256)
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    dest.write_bytes(data)
     return dest
 
 
@@ -257,6 +268,8 @@ class SoftwareUpdateDialog(ttk.Toplevel):
         self.transient(app)
         self._release: DesktopRelease | None = None
         self._busy = False
+        self._closed = False
+        self._ui_queue: queue.Queue = queue.Queue()
         version, commit = current_release()
         self._current_version = version
         self._current_commit = commit
@@ -302,11 +315,39 @@ class SoftwareUpdateDialog(ttk.Toplevel):
         self.protocol("WM_DELETE_WINDOW", self.destroy)
         self.update_idletasks()
         self.geometry(f"+{app.winfo_rootx() + 80}+{app.winfo_rooty() + 80}")
+        self.after(40, self._drain_ui)
         if autoload:
             self.refresh()
         from gimbal_hmi.theme import polish_buttons
 
         polish_buttons(self)
+
+    def _drain_ui(self) -> None:
+        if self._closed:
+            return
+        try:
+            while True:
+                fn = self._ui_queue.get_nowait()
+                try:
+                    fn()
+                except tk.TclError:
+                    return
+        except queue.Empty:
+            pass
+        if self._closed:
+            return
+        try:
+            self.after(40, self._drain_ui)
+        except tk.TclError:
+            self._closed = True
+
+    def _post(self, fn: Callable[[], None]) -> None:
+        if not self._closed:
+            self._ui_queue.put(fn)
+
+    def destroy(self) -> None:
+        self._closed = True
+        super().destroy()
 
     def open_releases(self) -> None:
         webbrowser.open(RELEASES_PAGE)
@@ -333,9 +374,9 @@ class SoftwareUpdateDialog(ttk.Toplevel):
             release = parse_desktop_release(json.loads(raw.decode("utf-8")))
             compared = compare_desktop(self._current_version, self._current_commit, release)
         except (OSError, ValueError, AppUpdateError, FirmwareUpdateError) as exc:
-            self.after(0, lambda message=str(exc): self._show_error(message))
+            self._post(lambda message=str(exc): self._show_error(message))
             return
-        self.after(0, lambda item=release, view=compared: self._show_release(item, view))
+        self._post(lambda item=release, view=compared: self._show_release(item, view))
 
     def _show_error(self, message: str) -> None:
         self._busy = False
@@ -388,14 +429,14 @@ class SoftwareUpdateDialog(ttk.Toplevel):
                 percent = min(100.0, done * 100.0 / total)
             else:
                 percent = 0
-            self.after(0, lambda value=percent: self.progress.set(value))
+            self._post(lambda value=percent: self.progress.set(value))
 
         try:
             download_verified(release.exe_url, dest, release.sha256, on_progress=on_progress)
         except (OSError, AppUpdateError, FirmwareUpdateError) as exc:
-            self.after(0, lambda message=str(exc): self._show_error(message))
+            self._post(lambda message=str(exc): self._show_error(message))
             return
-        self.after(0, lambda: self._download_done(dest, restart))
+        self._post(lambda: self._download_done(dest, restart))
 
     def _download_done(self, dest: Path, restart: bool) -> None:
         self._busy = False

@@ -11,7 +11,7 @@ _config_path.unlink(missing_ok=True)
 import serial
 
 from gimbal_hmi.app import GimbalApp
-from gimbal_hmi.link import SEND_QUEUE_MAX, SerialLink
+from gimbal_hmi.link import RX_BUFFER_MAX, SEND_QUEUE_MAX, SerialLink, encode_host_lines
 from gimbal_hmi.presence import build_devices_event
 
 
@@ -246,5 +246,78 @@ def test_writer_paces_consecutive_lines():
         assert len(port.writes) >= 2
         assert port.writes[1][0] - port.writes[0][0] >= 0.025
         assert b"\n" in port.writes[0][1]
+    finally:
+        link.close()
+
+
+def test_multiline_config_does_not_partially_fill_the_queue():
+    port = BlockingPort()
+    link = SerialLink(lambda _line: None)
+    link.attach(port)
+    payload = {
+        "cmd": "config",
+        "target": "gimbal",
+        "gimbal": 1,
+        "note": "n" * 160,
+        "label": "l" * 160,
+    }
+    try:
+        assert len(encode_host_lines(payload)) > 1
+        link.send({"cmd": "ping"})
+        assert port.started.wait(1)
+        while True:
+            try:
+                link.send({"cmd": "ping"})
+            except RuntimeError:
+                break
+        before = link._out.qsize()
+        try:
+            link.send(payload)
+            raise AssertionError("nearly full queue should reject the whole config")
+        except RuntimeError as exc:
+            assert "队列已满" in str(exc)
+        assert link._out.qsize() == before
+    finally:
+        port.release.set()
+        link.close()
+
+
+class OverflowPort:
+    def __init__(self) -> None:
+        self.is_open = True
+        self._sent = False
+        self._hold = threading.Event()
+
+    def write(self, data: bytes) -> int:
+        return len(data)
+
+    def read(self, _size: int = 1) -> bytes:
+        if not self._sent:
+            self._sent = True
+            return b"x" * (RX_BUFFER_MAX + 8)
+        self._hold.wait(0.05)
+        return b""
+
+    def close(self) -> None:
+        self.is_open = False
+        self._hold.set()
+
+    def cancel_write(self) -> None:
+        self._hold.set()
+
+    def cancel_read(self) -> None:
+        self._hold.set()
+
+
+def test_reader_drops_an_unterminated_overflow():
+    notes: list[str] = []
+    port = OverflowPort()
+    link = SerialLink(notes.append)
+    link.attach(port)
+    try:
+        deadline = time.monotonic() + 1.0
+        while time.monotonic() < deadline and not any("rx_overflow" in item for item in notes):
+            time.sleep(0.01)
+        assert any("rx_overflow" in item for item in notes)
     finally:
         link.close()

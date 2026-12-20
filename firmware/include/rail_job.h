@@ -34,6 +34,7 @@ class Machine {
  private:
   Output fail(const std::string& message);
   Output send_frame(const std::vector<uint8_t>& frame, int phase);
+  Output retry_phase(uint8_t station);
 
   bool active_ = false;
   int mode_ = 0;
@@ -45,6 +46,7 @@ class Machine {
   uint16_t speed_rpm_ = 0;
   double mm_ = 0;
   double counts_per_mm_ = 0;
+  int bad_replies_ = 0;
 };
 
 Machine& shared_machine();

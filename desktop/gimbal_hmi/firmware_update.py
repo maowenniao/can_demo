@@ -6,6 +6,7 @@ import hashlib
 import importlib.util
 import json
 import math
+import queue
 import shutil
 import ssl
 import subprocess
@@ -475,6 +476,8 @@ class FirmwareUpdateDialog(ttk.Toplevel):
         self.transient(app)
         self._manifest: ReleaseManifest | None = None
         self._busy = False
+        self._closed = False
+        self._ui_queue: queue.Queue = queue.Queue()
         self.summary = tk.StringVar(value="正在从 GitHub 读取固件清单…")
         self.version_detail = tk.StringVar(value="")
         self.version_badge = tk.StringVar(value="")
@@ -525,6 +528,7 @@ class FirmwareUpdateDialog(ttk.Toplevel):
         self.bind("<Escape>", lambda _event: self.close())
         self.update_idletasks()
         self.geometry(f"+{app.winfo_rootx() + 70}+{app.winfo_rooty() + 80}")
+        self.after(40, self._drain_ui)
         self.refresh_version()
         if autoload:
             threading.Thread(target=self._load_remote, name="gimbal-fw-manifest", daemon=True).start()
@@ -580,12 +584,28 @@ class FirmwareUpdateDialog(ttk.Toplevel):
         if writer is not None:
             writer(text)
 
-    def _post(self, fn: Callable[[], None]) -> None:
-        try:
-            if self.winfo_exists():
-                self.after(0, fn)
-        except tk.TclError:
+    def _drain_ui(self) -> None:
+        if self._closed:
             return
+        try:
+            while True:
+                fn = self._ui_queue.get_nowait()
+                try:
+                    fn()
+                except tk.TclError:
+                    return
+        except queue.Empty:
+            pass
+        if self._closed:
+            return
+        try:
+            self.after(40, self._drain_ui)
+        except tk.TclError:
+            self._closed = True
+
+    def _post(self, fn: Callable[[], None]) -> None:
+        if not self._closed:
+            self._ui_queue.put(fn)
 
     def _load_remote(self) -> None:
         try:
@@ -647,4 +667,5 @@ class FirmwareUpdateDialog(ttk.Toplevel):
         button = getattr(self.app, "firmware_button", None)
         if button is not None:
             button.configure(state="normal")
+        self._closed = True
         self.destroy()

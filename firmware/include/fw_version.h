@@ -5,7 +5,7 @@
 // 给人看的固件版本。这两个宏必须是干净的 C 字符串字面量，内容本身不含引号。
 // 提交号由编译时 -DFW_COMMIT="短SHA" 注入；宿主测试或取不到 git 时用 unknown。
 #ifndef FW_VERSION
-#define FW_VERSION "2026.12.13.2"
+#define FW_VERSION "2026.12.20.1"
 #endif
 
 #ifndef FW_COMMIT

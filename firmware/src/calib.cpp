@@ -76,6 +76,8 @@ void Machine::abort() {
   active_ = false;
   phase_ = 0;
   backoff_steps_ = 0;
+  bad_replies_ = 0;
+  last_frame_.clear();
 }
 
 Output Machine::finish(const std::string& message) {
@@ -91,16 +93,23 @@ Output Machine::send_frame(uint8_t station, const std::vector<uint8_t>& frame, i
   out.send = true;
   out.station = station;
   out.frame = frame;
+  last_frame_ = frame;
   phase_ = phase;
   return out;
 }
 
 bool Machine::read_status_byte(const std::vector<uint8_t>& frame, uint8_t& status) const {
-  if (frame.size() < 7 || frame[1] != 0x04 || frame[2] < 2) {
+  if (frame.size() != 7 || frame[0] != input_.stepper || frame[1] != 0x04 || frame[2] != 2 ||
+      !modbus::crc_ok(frame.data(), frame.size(), kCrc)) {
     return false;
   }
   status = frame[4];
   return true;
+}
+
+bool calib_reply_ok(const std::vector<uint8_t>& frame, uint8_t station, uint8_t function) {
+  return frame.size() >= 5 && frame[0] == station && frame[1] == function &&
+         modbus::crc_ok(frame.data(), frame.size(), kCrc);
 }
 
 Output Machine::start(const Input& input) {
@@ -130,6 +139,27 @@ Output Machine::on_reply(const std::vector<uint8_t>& frame) {
     return Output();
   }
   const uint8_t stepper = input_.stepper;
+  const uint8_t expect_station = phase_ == 0 ? input_.servo : stepper;
+  uint8_t expect_fc = 0x06;
+  if (phase_ == kReadHome || phase_ == kReadStall || phase_ == kReadRun) {
+    expect_fc = 0x04;
+  } else if (phase_ == kHomeTime || phase_ == kHome || phase_ == kBackoff || phase_ == kOriginLeft ||
+             phase_ == kOriginRight) {
+    expect_fc = 0x10;
+  }
+  if (!calib_reply_ok(frame, expect_station, expect_fc)) {
+    if (bad_replies_ < 3) {
+      ++bad_replies_;
+      Output retry;
+      retry.send = true;
+      retry.station = expect_station;
+      retry.frame = last_frame_;
+      retry.hold_ms = (phase_ == kReadHome) ? 100 : 0;
+      return retry;
+    }
+    return finish("{\"evt\":\"calib\",\"ok\":false,\"msg\":\"校准应答校验失败\"}");
+  }
+  bad_replies_ = 0;
   if (phase_ == kEnable) {
     return send_frame(stepper, modbus::write_single(stepper, 0x0099, 0x0001, kCrc), kLimits);
   }

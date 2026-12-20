@@ -64,16 +64,21 @@ std::vector<uint8_t> write_i32(uint8_t station, uint16_t reg, int32_t value) {
   return modbus::write_multiple(station, reg, data, 4, kCrc);
 }
 
-bool status_byte(const std::vector<uint8_t>& frame, uint8_t& status) {
-  if (frame.size() < 5 || frame[1] != 0x04 || frame[2] < 2) {
+bool reply_ok(const std::vector<uint8_t>& frame, uint8_t station, uint8_t function) {
+  return frame.size() >= 5 && frame[0] == station && frame[1] == function &&
+         modbus::crc_ok(frame.data(), frame.size(), kCrc);
+}
+
+bool status_byte(const std::vector<uint8_t>& frame, uint8_t station, uint8_t& status) {
+  if (!reply_ok(frame, station, 0x04) || frame.size() != 7 || frame[2] != 2) {
     return false;
   }
   status = frame[4];
   return true;
 }
 
-bool raw_position(const std::vector<uint8_t>& frame, int32_t& raw) {
-  if (frame.size() < 7 || frame[1] != 0x04 || frame[2] < 4) {
+bool raw_position(const std::vector<uint8_t>& frame, uint8_t station, int32_t& raw) {
+  if (!reply_ok(frame, station, 0x04) || frame.size() != 9 || frame[2] != 4) {
     return false;
   }
   const uint32_t bits = (static_cast<uint32_t>(frame[3]) << 24) | (static_cast<uint32_t>(frame[4]) << 16) |
@@ -126,6 +131,46 @@ void Machine::abort() {
   active_ = false;
   mode_ = 0;
   phase_ = 0;
+  bad_replies_ = 0;
+}
+
+Output Machine::retry_phase(uint8_t station) {
+  if (mode_ == kModeHome && phase_ == kHomeLimits) {
+    return send_frame(modbus::write_single(station, 0x0099, 0x0001, kCrc), kHomeLimits);
+  }
+  if (mode_ == kModeHome && phase_ == kHomeTime) {
+    return send_frame(write_i32(station, 0x0095, homing_timeout_ms(speed_rpm_, counts_per_mm_)), kHomeTime);
+  }
+  if (mode_ == kModeHome && phase_ == kHomeGo) {
+    return send_frame(home_left(station, home_dir_, speed_rpm_), kHomeGo);
+  }
+  if (mode_ == kModeHome && phase_ == kHomePoll) {
+    return send_frame(modbus::read_input(station, 0x0096, 1, kCrc), kHomePoll);
+  }
+  if (mode_ == kModeHome && phase_ == kHomeZero) {
+    return send_frame(modbus::write_single(station, 0x00F8, 0x0001, kCrc), kHomeZero);
+  }
+  if (mode_ == kModeHome && phase_ == kHomeLeft) {
+    return send_frame(write_i32(station, 0x0090, 0), kHomeLeft);
+  }
+  if (mode_ == kModeHome && phase_ == kHomeRight) {
+    const int away = home_dir_ ^ 1;
+    long long span = std::llround(2000.0 * counts_per_mm_);
+    if (away != 0) {
+      span = -span;
+    }
+    return send_frame(write_i32(station, 0x0098, static_cast<int32_t>(span)), kHomeRight);
+  }
+  if (mode_ == kModeHome && phase_ == kHomeArm) {
+    return send_frame(modbus::write_single(station, 0x0099, 0x0001, kCrc), kHomeArm);
+  }
+  if (mode_ == kModeMove && phase_ == kMoveArm) {
+    return send_frame(modbus::write_single(station, 0x0099, 0x0001, kCrc), kMoveArm);
+  }
+  if (mode_ == kModeMove && phase_ == kMoveRead) {
+    return send_frame(modbus::read_input(station, 0x002A, 2, kCrc), kMoveRead);
+  }
+  return fail("{\"evt\":\"err\",\"ok\":false,\"code\":\"rail_state\",\"msg\":\"导轨动作状态中断\"}");
 }
 
 Output Machine::fail(const std::string& message) {
@@ -197,6 +242,22 @@ Output Machine::on_reply(hostcmd::Runtime& runtime, const std::vector<uint8_t>& 
     return Output();
   }
   const uint8_t station = station_;
+  const uint8_t expect_fc = (phase_ == kHomePoll || phase_ == kMoveRead) ? 0x04
+                            : (phase_ == kHomeTime || phase_ == kHomeGo || phase_ == kHomeLeft || phase_ == kHomeRight)
+                                  ? 0x10
+                                  : 0x06;
+  if (!reply_ok(frame, station, expect_fc)) {
+    if (bad_replies_ < 3) {
+      ++bad_replies_;
+      return retry_phase(station);
+    }
+    if (mode_ == kModeHome) {
+      return fail(homed_json(gimbal_, station, home_dir_, false, "回零应答校验失败，位置未清零"));
+    }
+    return fail(std::string("{\"evt\":\"rail_move\",\"ok\":false,\"gimbal\":") + std::to_string(gimbal_) +
+                ",\"station\":" + std::to_string(station) + ",\"msg\":\"当前位置应答校验失败，没有移动\"}");
+  }
+  bad_replies_ = 0;
   if (mode_ == kModeHome && phase_ == kHomeLimits) {
     return send_frame(write_i32(station, 0x0095, homing_timeout_ms(speed_rpm_, counts_per_mm_)), kHomeTime);
   }
@@ -208,7 +269,7 @@ Output Machine::on_reply(hostcmd::Runtime& runtime, const std::vector<uint8_t>& 
   }
   if (mode_ == kModeHome && phase_ == kHomePoll) {
     uint8_t status = 0xFF;
-    if (!status_byte(frame, status) || status == 0 || status == 1 || (status != 2 && status != 3)) {
+    if (!status_byte(frame, station, status) || status == 0 || status == 1 || (status != 2 && status != 3)) {
       return send_frame(modbus::read_input(station, 0x0096, 1, kCrc), kHomePoll);
     }
     if (status == 3) {
@@ -242,7 +303,7 @@ Output Machine::on_reply(hostcmd::Runtime& runtime, const std::vector<uint8_t>& 
   }
   if (mode_ == kModeMove && phase_ == kMoveRead) {
     int32_t raw = 0;
-    if (!raw_position(frame, raw)) {
+    if (!raw_position(frame, station, raw)) {
       return fail(std::string("{\"evt\":\"rail_move\",\"ok\":false,\"gimbal\":") + std::to_string(gimbal_) +
                   ",\"station\":" + std::to_string(station) + ",\"msg\":\"当前位置应答无法解析，没有移动\"}");
     }

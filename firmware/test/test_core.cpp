@@ -3,6 +3,7 @@
 #include <string.h>
 
 #include <string>
+#include <vector>
 
 #include "bus_scan.h"
 #include "calib.h"
@@ -13,6 +14,16 @@
 #include "rail_job.h"
 
 static int g_failed = 0;
+
+static std::vector<uint8_t> with_crc(std::vector<uint8_t> frame) {
+  if (frame.size() >= 2) {
+    frame.resize(frame.size() - 2);
+  }
+  const uint16_t crc = modbus::crc16(frame.data(), frame.size());
+  frame.push_back(static_cast<uint8_t>(crc & 0xFF));
+  frame.push_back(static_cast<uint8_t>((crc >> 8) & 0xFF));
+  return frame;
+}
 
 static void expect(bool cond, const char* name) {
   if (!cond) {
@@ -152,39 +163,39 @@ int main() {
   calib::Output step = machine.start(input);
   remember(step);
   expect(step.frame.size() > 3 && step.frame[1] == 0x06 && step.frame[3] == 0xFA, "enable this stepper");
-  step = machine.on_reply({1, 0x06, 0, 0xFA, 0, 0, 0, 0});
+  step = machine.on_reply(with_crc({1, 0x06, 0, 0xFA, 0, 0, 0, 0}));
   remember(step);
   expect(step.frame[3] == 0x99, "enable limits");
-  step = machine.on_reply({1, 0x06, 0, 0x99, 0, 1, 0, 0});
+  step = machine.on_reply(with_crc({1, 0x06, 0, 0x99, 0, 1, 0, 0}));
   remember(step);
   expect(step.frame[1] == 0x10 && step.frame[3] == 0x95, "homing timeout before start");
-  step = machine.on_reply({1, 0x10, 0, 0x95, 0, 2, 0, 0});
+  step = machine.on_reply(with_crc({1, 0x10, 0, 0x95, 0, 2, 0, 0}));
   remember(step);
   expect(step.frame[1] == 0x10 && step.frame[3] == 0x91 && step.frame[7] == 2, "left limited home only");
-  step = machine.on_reply({1, 0x10, 0, 0x91, 0, 4, 0, 0});
+  step = machine.on_reply(with_crc({1, 0x10, 0, 0x91, 0, 4, 0, 0}));
   remember(step);
-  step = machine.on_reply({1, 0x04, 2, 0x00, 1, 0, 0});
+  step = machine.on_reply(with_crc({1, 0x04, 2, 0x00, 1, 0, 0}));
   remember(step);
   expect(step.frame[3] == 0x96 && step.hold_ms == 100, "still polling home status");
-  step = machine.on_reply({1, 0x04, 2, 0x00, 2, 0, 0});
+  step = machine.on_reply(with_crc({1, 0x04, 2, 0x00, 2, 0, 0}));
   remember(step);
   expect(step.frame[3] == 0x2D, "stall flag stands in for limit alarm");
-  step = machine.on_reply({1, 0x04, 2, 0x00, 0, 0, 0});
+  step = machine.on_reply(with_crc({1, 0x04, 2, 0x00, 0, 0, 0}));
   remember(step);
   expect(step.frame[3] == 0x2C, "run status cross-check");
-  step = machine.on_reply({1, 0x04, 2, 0x00, 1, 0, 0});
+  step = machine.on_reply(with_crc({1, 0x04, 2, 0x00, 1, 0, 0}));
   remember(step);
   expect(step.frame.size() > 3 && step.frame[1] == 0x06 && step.frame[3] == 0xF8, "zero position after backoff");
-  step = machine.on_reply({1, 0x06, 0, 0xF8, 0, 1, 0, 0});
+  step = machine.on_reply(with_crc({1, 0x06, 0, 0xF8, 0, 1, 0, 0}));
   remember(step);
   expect(step.send && step.frame[3] == 0x90, "left origin is zero after clear");
-  step = machine.on_reply({1, 0x10, 0, 0x90, 0, 2, 0, 0});
+  step = machine.on_reply(with_crc({1, 0x10, 0, 0x90, 0, 2, 0, 0}));
   remember(step);
   expect(step.send && step.frame[3] == 0x98, "right origin follows travel");
-  step = machine.on_reply({1, 0x10, 0, 0x98, 0, 2, 0, 0});
+  step = machine.on_reply(with_crc({1, 0x10, 0, 0x98, 0, 2, 0, 0}));
   remember(step);
   expect(step.send && step.frame[3] == 0x99, "limits stay enabled");
-  step = machine.on_reply({1, 0x06, 0, 0x99, 0, 1, 0, 0});
+  step = machine.on_reply(with_crc({1, 0x06, 0, 0x99, 0, 1, 0, 0}));
   remember(step);
   expect(step.finished && !step.send && step.mark_homed && step.home_dir == 0, "calib records the left zero");
   expect(step.message.find("请先设置零位") != std::string::npos, "servo stays put");
@@ -343,29 +354,29 @@ int main() {
   auto homing = hostcmd::handle_line(
       rail, "{\"cmd\":\"stepper\",\"gimbal\":1,\"op\":\"home_limit\",\"kind\":2,\"dir\":0,\"speed_rpm\":20}");
   expect(homing.actions.size() == 1 && hex(homing.actions[0].bytes) == "01 06 00 99 00 01 98 25", "home enables limits");
-  auto home_time = railjob::shared_machine().on_reply(rail, {1, 0x06, 0, 0x99, 0, 1, 0, 0});
+  auto home_time = railjob::shared_machine().on_reply(rail, with_crc({1, 0x06, 0, 0x99, 0, 1, 0, 0}));
   expect(home_time.send && home_time.frame[1] == 0x10 && home_time.frame[3] == 0x95, "write homing timeout first");
   expect(railjob::homing_timeout_ms(20, 51200.0 / 30.0) == 300000, "slow home uses the 300 s cap");
   expect(railjob::homing_timeout_ms(100, 51200.0 / 30.0) == 90000, "fast home keeps the 90 s floor");
-  auto home_go = railjob::shared_machine().on_reply(rail, {1, 0x10, 0, 0x95, 0, 2, 0, 0});
+  auto home_go = railjob::shared_machine().on_reply(rail, with_crc({1, 0x10, 0, 0x95, 0, 2, 0, 0}));
   expect(home_go.send && home_go.frame.size() > 7 && home_go.frame[3] == 0x91 && home_go.frame[7] == 2 &&
              home_go.frame[8] == 0,
          "left limit home uses kind 2 and the chosen direction");
-  auto home_poll = railjob::shared_machine().on_reply(rail, {1, 0x10, 0, 0x91, 0, 4, 0, 0});
+  auto home_poll = railjob::shared_machine().on_reply(rail, with_crc({1, 0x10, 0, 0x91, 0, 4, 0, 0}));
   expect(home_poll.send && home_poll.frame[1] == 0x04 && home_poll.frame[3] == 0x96 && home_poll.hold_ms == 100,
          "poll homing status every 100 ms");
-  auto home_running = railjob::shared_machine().on_reply(rail, {1, 0x04, 2, 0x00, 1, 0, 0});
+  auto home_running = railjob::shared_machine().on_reply(rail, with_crc({1, 0x04, 2, 0x00, 1, 0, 0}));
   expect(home_running.send && home_running.frame[3] == 0x96 && home_running.hold_ms == 100, "status 1 keeps polling");
-  auto home_done = railjob::shared_machine().on_reply(rail, {1, 0x04, 2, 0x00, 2, 0, 0});
+  auto home_done = railjob::shared_machine().on_reply(rail, with_crc({1, 0x04, 2, 0x00, 2, 0, 0}));
   expect(home_done.send && hex(home_done.frame) == "01 06 00 F8 00 01 C9 FB", "complete home clears position");
-  auto home_event = railjob::shared_machine().on_reply(rail, {1, 0x06, 0, 0xF8, 0, 1, 0, 0});
+  auto home_event = railjob::shared_machine().on_reply(rail, with_crc({1, 0x06, 0, 0xF8, 0, 1, 0, 0}));
   expect(home_event.send && home_event.frame[3] == 0x90, "left origin written as 0");
-  auto right_origin = railjob::shared_machine().on_reply(rail, {1, 0x10, 0, 0x90, 0, 2, 0, 0});
+  auto right_origin = railjob::shared_machine().on_reply(rail, with_crc({1, 0x10, 0, 0x90, 0, 2, 0, 0}));
   expect(right_origin.send && right_origin.frame[3] == 0x98, "right origin uses 2000 mm");
   expect(right_origin.frame.size() > 10 && right_origin.frame[7] == 0xFF, "away direction stores a negative origin");
-  auto limits_again = railjob::shared_machine().on_reply(rail, {1, 0x10, 0, 0x98, 0, 2, 0, 0});
+  auto limits_again = railjob::shared_machine().on_reply(rail, with_crc({1, 0x10, 0, 0x98, 0, 2, 0, 0}));
   expect(limits_again.send && limits_again.frame[3] == 0x99, "limits confirmed after origins");
-  auto homed = railjob::shared_machine().on_reply(rail, {1, 0x06, 0, 0x99, 0, 1, 0, 0});
+  auto homed = railjob::shared_machine().on_reply(rail, with_crc({1, 0x06, 0, 0x99, 0, 1, 0, 0}));
   expect(!railjob::shared_machine().active() && rail.homed[0] && rail.home_dir[0] == 0, "runtime remembers the zero");
   expect(homed.message.find("\"evt\":\"homed\"") != std::string::npos &&
              homed.message.find("\"pos_counts\":0") != std::string::npos &&
@@ -375,9 +386,9 @@ int main() {
       rail, "{\"cmd\":\"stepper\",\"gimbal\":1,\"op\":\"abs_mm\",\"acc\":10,\"speed_rpm\":20,\"mm\":30}");
   expect(at_30.actions.size() == 1 && at_30.actions[0].bytes[1] == 0x06 && at_30.actions[0].bytes[3] == 0x99,
          "abs_mm enables the travel limits first");
-  auto read_live = railjob::shared_machine().on_reply(rail, {1, 0x06, 0, 0x99, 0, 1, 0, 0});
+  auto read_live = railjob::shared_machine().on_reply(rail, with_crc({1, 0x06, 0, 0x99, 0, 1, 0, 0}));
   expect(read_live.send && read_live.frame[1] == 0x04 && read_live.frame[3] == 0x2A, "then read the live position");
-  auto move = railjob::shared_machine().on_reply(rail, {1, 0x04, 4, 0x00, 0x00, 0x00, 0x00, 0, 0});
+  auto move = railjob::shared_machine().on_reply(rail, with_crc({1, 0x04, 4, 0x00, 0x00, 0x00, 0x00, 0, 0}));
   expect(move.send && move.frame[1] == 0x10 && move.frame[3] == 0xF3 && move.frame[7] == 1, "away from zero uses dir 1");
   expect(move.frame[11] == 0x00 && move.frame[12] == 0x00 && move.frame[13] == 0xC8 && move.frame[14] == 0x00,
          "30 mm is 51200 relative counts");
@@ -387,25 +398,25 @@ int main() {
   auto back = hostcmd::handle_line(
       rail, "{\"cmd\":\"stepper\",\"gimbal\":1,\"op\":\"abs_mm\",\"acc\":10,\"speed_rpm\":20,\"mm\":0}");
   expect(back.actions.size() == 1 && back.actions[0].bytes[3] == 0x99, "return trip enables limits");
-  auto back_read = railjob::shared_machine().on_reply(rail, {1, 0x06, 0, 0x99, 0, 1, 0, 0});
+  auto back_read = railjob::shared_machine().on_reply(rail, with_crc({1, 0x06, 0, 0x99, 0, 1, 0, 0}));
   expect(back_read.send && back_read.frame[3] == 0x2A, "return trip reads position again");
-  auto toward = railjob::shared_machine().on_reply(rail, {1, 0x04, 4, 0xFF, 0xFF, 0x38, 0x00, 0, 0});
+  auto toward = railjob::shared_machine().on_reply(rail, with_crc({1, 0x04, 4, 0xFF, 0xFF, 0x38, 0x00, 0, 0}));
   expect(toward.send && toward.frame[3] == 0xF3 && toward.frame[7] == 0, "toward zero uses the home direction");
   expect(toward.message.find("\"direction\":\"toward\"") != std::string::npos, "rail_move says toward");
   auto stay_read = hostcmd::handle_line(
       rail, "{\"cmd\":\"stepper\",\"gimbal\":1,\"op\":\"abs_mm\",\"acc\":10,\"speed_rpm\":20,\"mm\":0}");
   expect(stay_read.actions.size() == 1, "stay still enables limits");
-  auto stay_pos = railjob::shared_machine().on_reply(rail, {1, 0x06, 0, 0x99, 0, 1, 0, 0});
+  auto stay_pos = railjob::shared_machine().on_reply(rail, with_crc({1, 0x06, 0, 0x99, 0, 1, 0, 0}));
   expect(stay_pos.send && stay_pos.frame[3] == 0x2A, "stay still reads position");
-  auto stayed = railjob::shared_machine().on_reply(rail, {1, 0x04, 4, 0x00, 0x00, 0x00, 0x00, 0, 0});
+  auto stayed = railjob::shared_machine().on_reply(rail, with_crc({1, 0x04, 4, 0x00, 0x00, 0x00, 0x00, 0, 0}));
   expect(!stayed.send && stayed.message.find("\"direction\":\"stay\"") != std::string::npos, "already at zero does not move");
   auto failed = hostcmd::handle_line(
       rail, "{\"cmd\":\"stepper\",\"gimbal\":1,\"op\":\"home_limit\",\"kind\":2,\"dir\":1,\"speed_rpm\":20}");
   expect(failed.actions.size() == 1, "second home starts");
-  railjob::shared_machine().on_reply(rail, {1, 0x06, 0, 0x99, 0, 1, 0, 0});
-  railjob::shared_machine().on_reply(rail, {1, 0x10, 0, 0x95, 0, 2, 0, 0});
-  railjob::shared_machine().on_reply(rail, {1, 0x10, 0, 0x91, 0, 4, 0, 0});
-  auto missed = railjob::shared_machine().on_reply(rail, {1, 0x04, 2, 0x00, 3, 0, 0});
+  railjob::shared_machine().on_reply(rail, with_crc({1, 0x06, 0, 0x99, 0, 1, 0, 0}));
+  railjob::shared_machine().on_reply(rail, with_crc({1, 0x10, 0, 0x95, 0, 2, 0, 0}));
+  railjob::shared_machine().on_reply(rail, with_crc({1, 0x10, 0, 0x91, 0, 4, 0, 0}));
+  auto missed = railjob::shared_machine().on_reply(rail, with_crc({1, 0x04, 2, 0x00, 3, 0, 0}));
   expect(!missed.send && !railjob::shared_machine().active() && missed.message.find("\"ok\":false") != std::string::npos,
          "status 3 does not mark homed");
   expect(rail.home_dir[0] == 0, "failed home keeps the previous direction");
@@ -417,6 +428,40 @@ int main() {
   expect(halted.actions[0].bytes[3] == 0x93 && halted.actions[1].bytes[3] == 0xFC && halted.actions[2].bytes[3] == 0xFB,
          "interrupt, brake, then clear status");
   expect(!railjob::shared_machine().active(), "stop aborts the home job");
+
+  hostcmd::Runtime bad_rail;
+  bad_rail.gimbal[0].counts_per_mm_set = true;
+  bad_rail.gimbal[0].counts_per_mm = 51200.0 / 30.0;
+  hostcmd::handle_line(bad_rail, "{\"cmd\":\"arm\"}");
+  auto bad_home = hostcmd::handle_line(
+      bad_rail, "{\"cmd\":\"stepper\",\"gimbal\":1,\"op\":\"home_limit\",\"kind\":2,\"dir\":0,\"speed_rpm\":20}");
+  expect(bad_home.actions.size() == 1 && railjob::shared_machine().active(), "bad reply test starts home");
+  auto retry1 = railjob::shared_machine().on_reply(bad_rail, {1, 0x06, 0, 0x99, 0, 1, 0, 0});
+  expect(retry1.send && retry1.frame[3] == 0x99 && railjob::shared_machine().active(), "bad crc retries the same step");
+  auto retry2 = railjob::shared_machine().on_reply(bad_rail, {2, 0x06, 0, 0x99, 0, 1, 0, 0});
+  expect(retry2.send && railjob::shared_machine().active(), "wrong station retries");
+  auto retry3 = railjob::shared_machine().on_reply(bad_rail, with_crc({1, 0x04, 2, 0x00, 1, 0, 0}));
+  expect(retry3.send && railjob::shared_machine().active(), "wrong function code retries");
+  auto rejected = railjob::shared_machine().on_reply(bad_rail, {1, 0x06, 0, 0x99, 0, 1, 0, 0});
+  expect(!rejected.send && !railjob::shared_machine().active() &&
+             rejected.message.find("校验失败") != std::string::npos,
+         "fourth bad reply fails the home job");
+
+  calib::Input bad_input;
+  bad_input.gimbal = 1;
+  bad_input.stepper = 1;
+  bad_input.servo = 11;
+  bad_input.dir = 0;
+  bad_input.speed_rpm = 100;
+  calib::Machine bad_calib;
+  bad_calib.start(bad_input);
+  auto calib_retry = bad_calib.on_reply({1, 0x06, 0, 0xFA, 0, 0, 0, 0});
+  expect(calib_retry.send && calib_retry.frame[3] == 0xFA && bad_calib.active(), "calib bad crc retries enable");
+  bad_calib.on_reply({1, 0x06, 0, 0xFA, 0, 0, 0, 0});
+  bad_calib.on_reply({1, 0x06, 0, 0xFA, 0, 0, 0, 0});
+  auto calib_fail = bad_calib.on_reply({1, 0x06, 0, 0xFA, 0, 0, 0, 0});
+  expect(!calib_fail.send && !bad_calib.active() && calib_fail.message.find("校验失败") != std::string::npos,
+         "calib gives up after repeated bad replies");
 
   hostcmd::Runtime misses;
   expect(!busscan::note_station(misses, 1, false) && misses.stepper_link[0] != hostcmd::kLinkDown, "one miss stays");
